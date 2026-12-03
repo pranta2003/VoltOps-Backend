@@ -263,3 +263,118 @@ export async function createWorkOrderFromRequest(
     next(err);
   }
 }
+
+export const assignWorkOrderSchema = z.object({
+  technicianId: z.string().min(1),
+  matchScoreSnapshot: z.number().int().min(0).max(100).optional(),
+  reason: z.string().max(500).optional(),
+});
+
+export async function assignWorkOrder(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const { technicianId, matchScoreSnapshot, reason } = req.body as {
+      technicianId: string;
+      matchScoreSnapshot?: number;
+      reason?: string;
+    };
+    const dispatcherId = req.user!.userId;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const workOrder = await tx.workOrder.findUnique({ where: { id } });
+      if (!workOrder) {
+        throw new HttpError(404, "Work order not found.");
+      }
+
+      if (
+        workOrder.status !== WorkOrderStatus.UNASSIGNED &&
+        workOrder.status !== WorkOrderStatus.ASSIGNED
+      ) {
+        throw new HttpError(
+          400,
+          `Cannot assign technician when work order is in ${workOrder.status} status.`
+        );
+      }
+
+      const technician = await tx.technicianProfile.findUnique({
+        where: { id: technicianId },
+        include: { user: { select: { id: true, name: true, isActive: true } } },
+      });
+
+      if (!technician) {
+        throw new HttpError(404, "Technician profile not found.");
+      }
+
+      if (
+        !technician.user.isActive ||
+        technician.status === TechnicianStatus.ON_LEAVE ||
+        technician.status === TechnicianStatus.OFF_DUTY
+      ) {
+        throw new HttpError(
+          400,
+          `Technician is not eligible for assignment (status: ${technician.status}).`
+        );
+      }
+
+      const action = workOrder.assignedTechnicianId
+        ? AssignmentAction.REASSIGNED
+        : AssignmentAction.ASSIGNED;
+
+      const updated = await tx.workOrder.update({
+        where: { id: workOrder.id },
+        data: {
+          assignedTechnicianId: technician.id,
+          assignedByDispatcherId: dispatcherId,
+          status: WorkOrderStatus.ASSIGNED,
+        },
+      });
+
+      await tx.workOrderAssignmentHistory.create({
+        data: {
+          workOrderId: workOrder.id,
+          technicianId: technician.id,
+          assignedByDispatcherId: dispatcherId,
+          action,
+          matchScoreSnapshot: matchScoreSnapshot ?? null,
+          reason: reason ?? null,
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: technician.user.id,
+          title: `Work Order ${workOrder.orderNumber} Assigned`,
+          message: `You have been assigned to ${workOrder.orderNumber} (${workOrder.category}).`,
+          type: "WORK_ORDER_ASSIGNED",
+          link: `/work-orders/${workOrder.id}`,
+        },
+      });
+
+      return { workOrder: updated, technicianUserId: technician.user.id, action };
+    });
+
+    emitToUser(result.technicianUserId, "work-order:assigned", {
+      workOrderId: result.workOrder.id,
+      orderNumber: result.workOrder.orderNumber,
+      action: result.action,
+      slaDeadline: result.workOrder.slaDeadline,
+    });
+    emitToRole("dispatcher", "work-order:assigned", {
+      workOrderId: result.workOrder.id,
+      orderNumber: result.workOrder.orderNumber,
+      assignedTechnicianId: result.workOrder.assignedTechnicianId,
+      action: result.action,
+    });
+
+    return res.json({ workOrder: result.workOrder });
+  } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    next(err);
+  }
+}
