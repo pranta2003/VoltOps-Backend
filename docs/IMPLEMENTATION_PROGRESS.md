@@ -114,6 +114,25 @@ This document tracks all backend architectural milestones, database schema enhan
 
 ---
 
+### Stage 3 — Track B: Work Orders, Server-Side SLA Engine, Deterministic Matching & Socket.io ✅
+- **Date**: 04 December 2026
+- **Branch**: `pranta` (via `feat/stage3-track-b-dispatch-sla-socket`)
+- **Key Accomplishments**:
+  1. **Core Services & Real-Time Layer**:
+     - Server-side SLA engine (`src/services/slaService.ts`) computing `slaDeadline` (`PLAN_A`: `null`, `PLAN_B`: `+40m`, `PLAN_C`: `+20m`, `PLAN_D`: custom) and `evaluateArrivalSla`.
+     - Work order state machine (`src/services/workOrderStateMachine.ts`) enforcing strict lifecycle transitions and rejecting invalid jumps (`400`).
+     - Deterministic technician matching engine (`src/services/matchingService.ts`) with eligibility gates (trade, certification, leave/off-duty) and 40/35/25 weighted scoring + advisory explanation (never auto-assigns).
+     - Socket.io JWT handshake auth, server-side room authorization (`user:<userId>`, `role:dispatcher`, `role:admin`), and post-commit emitters (`src/lib/socket.ts`).
+     - Clean `onWorkOrderCompleted` hook stub (`src/services/workOrderHooks.ts`) for Track C billing integration.
+  2. **Work Orders, Dispatch & Notification APIs**:
+     - `GET /api/work-orders`, `POST /api/work-orders` (atomic `prisma.$transaction` conversion + `VisitAllowance` deduction + `VisitUsageLedger`), `PATCH /api/work-orders/:id/assign`, `PATCH /api/work-orders/:id/status`, `POST /api/work-orders/:id/completion-report`, `POST /api/work-orders/:id/sign-off`.
+     - `GET /api/dispatch/match/:workOrderId` (`DISPATCHER`, `ADMIN`).
+     - `GET /api/notifications` & `PATCH /api/notifications/:id/read` (strict `userId` ownership).
+  3. **Testing**:
+     - Added `tests/sla.test.ts`, `tests/matching.test.ts`, and `tests/workOrders.test.ts` (19 total passing tests across 5 suites).
+
+---
+
 ## Release Verification Checklist
 
 - [x] Node.js 20 compatibility confirmed for all backend dependencies.
