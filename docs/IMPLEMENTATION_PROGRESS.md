@@ -95,6 +95,25 @@ This document tracks all backend architectural milestones, database schema enhan
 
 ---
 
+### Stage 2 — Track A: Customer Subscription, Entitlements, Assets & Service Requests ✅
+- **Date**: 04 December 2026
+- **Branch**: `pranta` (via `feat/stage2-track-a-customer-intake`)
+- **Key Accomplishments**:
+  1. **Shared Utilities & Validation**:
+     - Added 7 canonical trades constant & Zod enum (`src/constants/trades.ts`).
+     - Added reusable Zod request validation middleware (`src/middleware/validate.ts`).
+     - Added pagination & sorting helper (`src/utils/pagination.ts`).
+  2. **Customer Subscription & Assets APIs (`src/controllers/customerController.ts`, `src/routes/customerRoutes.ts`)**:
+     - `GET /api/customers/subscription` — returns active subscription, plan, `VisitAllowance`, and recent `VisitUsageLedger` (with Plan D custom fields).
+     - `GET /api/customers/assets`, `POST /api/customers/assets`, `PATCH /api/customers/assets/:id` — paginated, unique `tagNumber` (`409`), strict customer ownership (`403`).
+  3. **Service Requests, Triage & Confirmations (`src/controllers/requestController.ts`, `src/controllers/confirmationController.ts`)**:
+     - `GET /api/requests`, `POST /api/requests`, `GET /api/requests/:id`, `PATCH /api/requests/:id/status` — idempotent request creation, visit allowance check, IDOR asset check, controlled triage transitions.
+     - `POST /api/work-orders/:id/confirm` — customer satisfaction & rating confirmation with duplicate prevention (`409`).
+  4. **Testing**:
+     - Configured Vitest & Supertest (`tests/customers.test.ts`, `tests/requests.test.ts`, 7 passing tests).
+
+---
+
 ## Release Verification Checklist
 
 - [x] Node.js 20 compatibility confirmed for all backend dependencies.
