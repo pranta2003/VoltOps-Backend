@@ -109,3 +109,157 @@ export async function listWorkOrders(
     next(err);
   }
 }
+
+export const createWorkOrderSchema = z.object({
+  serviceRequestId: z.string().min(1),
+});
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function createWorkOrderFromRequest(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { serviceRequestId } = req.body as { serviceRequestId: string };
+    const actorId = req.user!.userId;
+
+    const workOrder = await prisma.$transaction(async (tx) => {
+      const sr = await tx.serviceRequest.findUnique({
+        where: { id: serviceRequestId },
+        include: { workOrder: { select: { id: true } } },
+      });
+
+      if (!sr) {
+        throw new HttpError(404, "Service request not found.");
+      }
+
+      if (
+        sr.workOrder ||
+        (sr.status !== ServiceRequestStatus.NEW &&
+          sr.status !== ServiceRequestStatus.REVIEWING)
+      ) {
+        throw new HttpError(
+          409,
+          `Service request cannot be converted from status ${sr.status}.`
+        );
+      }
+
+      const activeSub = await tx.customerSubscription.findFirst({
+        where: {
+          customerId: sr.customerId,
+          status: SubscriptionStatus.ACTIVE,
+        },
+        include: {
+          plan: true,
+          visitAllowance: true,
+        },
+        orderBy: { createdAt: "desc" },
+      });
+
+      if (!activeSub) {
+        throw new HttpError(
+          403,
+          "Customer does not have an active subscription."
+        );
+      }
+
+      const isPlanDOverride =
+        activeSub.plan.code === "PLAN_D" &&
+        activeSub.customIncludedVisits === null;
+
+      if (!isPlanDOverride) {
+        if (!activeSub.visitAllowance || activeSub.visitAllowance.remainingVisits <= 0) {
+          throw new HttpError(
+            403,
+            "Customer visit allowance is exhausted for the current period."
+          );
+        }
+
+        await tx.visitAllowance.update({
+          where: { id: activeSub.visitAllowance.id },
+          data: {
+            consumedVisits: { increment: 1 },
+            remainingVisits: { decrement: 1 },
+          },
+        });
+      }
+
+      const slaStartAt = new Date();
+      const slaDeadline = computeSlaDeadline({
+        planCode: activeSub.plan.code,
+        slaStartAt,
+        customArrivalSlaMinutes: activeSub.customArrivalSlaMinutes,
+        planArrivalSlaMinutes: activeSub.plan.arrivalSlaMinutes,
+      });
+
+      const orderNumber = `WO-${Date.now().toString().slice(-6)}-${Math.floor(
+        100 + Math.random() * 900
+      )}`;
+
+      const created = await tx.workOrder.create({
+        data: {
+          orderNumber,
+          serviceRequestId: sr.id,
+          customerId: sr.customerId,
+          category: sr.category,
+          priority: sr.priority,
+          status: WorkOrderStatus.UNASSIGNED,
+          planCodeSnapshot: activeSub.plan.code,
+          slaStartAt,
+          slaDeadline,
+        },
+      });
+
+      if (activeSub.visitAllowance) {
+        const ledgerIdempotencyKey = `wo-conversion:${sr.id}`;
+        const existingLedger = await tx.visitUsageLedger.findUnique({
+          where: { idempotencyKey: ledgerIdempotencyKey },
+        });
+        if (!existingLedger) {
+          await tx.visitUsageLedger.create({
+            data: {
+              allowanceId: activeSub.visitAllowance.id,
+              serviceRequestId: sr.id,
+              workOrderId: created.id,
+              delta: -1,
+              reason: VisitUsageReason.WORK_ORDER_CONVERSION,
+              idempotencyKey: ledgerIdempotencyKey,
+              actorId,
+              notes: `Converted service request ${sr.trackingNumber} to ${orderNumber}`,
+            },
+          });
+        }
+      }
+
+      await tx.serviceRequest.update({
+        where: { id: sr.id },
+        data: { status: ServiceRequestStatus.CONVERTED },
+      });
+
+      return created;
+    });
+
+    emitToRole("dispatcher", "work-order:created", {
+      workOrderId: workOrder.id,
+      orderNumber: workOrder.orderNumber,
+      category: workOrder.category,
+      priority: workOrder.priority,
+      slaDeadline: workOrder.slaDeadline,
+    });
+
+    return res.status(201).json({ workOrder });
+  } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    next(err);
+  }
+}
