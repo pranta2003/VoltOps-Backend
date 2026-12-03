@@ -378,3 +378,100 @@ export async function assignWorkOrder(
     next(err);
   }
 }
+
+export const updateWorkOrderStatusSchema = z.object({
+  status: z.nativeEnum(WorkOrderStatus),
+  cancellationReason: z.string().max(500).optional(),
+});
+
+export async function updateWorkOrderStatus(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const { status: nextStatus, cancellationReason } = req.body as {
+      status: WorkOrderStatus;
+      cancellationReason?: string;
+    };
+    const userId = req.user!.userId;
+    const role = req.user!.role;
+
+    const workOrder = await prisma.workOrder.findUnique({
+      where: { id },
+      include: {
+        customer: { select: { userId: true } },
+      },
+    });
+
+    if (!workOrder) {
+      return res.status(404).json({ error: "Work order not found." });
+    }
+
+    if (role === "TECHNICIAN") {
+      const technician = await prisma.technicianProfile.findUnique({
+        where: { userId },
+        select: { id: true },
+      });
+      if (!technician || workOrder.assignedTechnicianId !== technician.id) {
+        return res.status(403).json({
+          error: "You do not have permission to update a work order not assigned to you.",
+        });
+      }
+    }
+
+    if (nextStatus === WorkOrderStatus.COMPLETED) {
+      return res.status(400).json({
+        error: "Work orders must be completed via dispatcher sign-off.",
+      });
+    }
+
+    try {
+      assertValidWorkOrderTransition(workOrder.status, nextStatus);
+    } catch (err) {
+      if (err instanceof InvalidWorkOrderTransitionError) {
+        return res.status(400).json({ error: err.message });
+      }
+      throw err;
+    }
+
+    const now = new Date();
+    const updateData: Record<string, unknown> = { status: nextStatus };
+
+    if (nextStatus === WorkOrderStatus.TRAVELLING) {
+      updateData.travelStartedAt = now;
+    } else if (nextStatus === WorkOrderStatus.ON_SITE) {
+      updateData.arrivedAt = now;
+      updateData.slaMet = evaluateArrivalSla(now, workOrder.slaDeadline);
+    } else if (nextStatus === WorkOrderStatus.WORK_COMPLETED_AWAITING_CONFIRMATION) {
+      updateData.completedAt = now;
+    } else if (nextStatus === WorkOrderStatus.UNASSIGNED) {
+      updateData.assignedTechnicianId = null;
+    } else if (nextStatus === WorkOrderStatus.CANCELLED && cancellationReason) {
+      updateData.cancellationReason = cancellationReason;
+    }
+
+    const updated = await prisma.workOrder.update({
+      where: { id: workOrder.id },
+      data: updateData,
+    });
+
+    emitToUser(workOrder.customer.userId, "work-order:status-changed", {
+      workOrderId: updated.id,
+      orderNumber: updated.orderNumber,
+      status: updated.status,
+      slaMet: updated.slaMet,
+    });
+    emitToRole("dispatcher", "work-order:status-changed", {
+      workOrderId: updated.id,
+      orderNumber: updated.orderNumber,
+      status: updated.status,
+      slaMet: updated.slaMet,
+    });
+
+    return res.json({ workOrder: updated });
+  } catch (err) {
+    next(err);
+  }
+}
