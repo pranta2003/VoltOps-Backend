@@ -129,3 +129,154 @@ export async function createServiceRequest(
     next(err);
   }
 }
+
+export async function listServiceRequests(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const userId = req.user!.userId;
+    const role = req.user!.role;
+    const { page, limit, skip, sortBy, sortOrder } = parsePagination(
+      req.query as Record<string, unknown>,
+      ["createdAt", "priority", "status"]
+    );
+
+    const where: Record<string, unknown> = {};
+
+    if (role === "CUSTOMER") {
+      const customer = await prisma.customerProfile.findUnique({
+        where: { userId },
+        select: { id: true },
+      });
+      if (!customer) {
+        return res.status(404).json({ error: "Customer profile not found." });
+      }
+      where.customerId = customer.id;
+    }
+
+    if (req.query.status) {
+      where.status = String(req.query.status);
+    }
+    if (req.query.priority) {
+      where.priority = String(req.query.priority);
+    }
+    if (req.query.category) {
+      where.category = String(req.query.category);
+    }
+
+    const [requests, total] = await Promise.all([
+      prisma.serviceRequest.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { [sortBy]: sortOrder },
+        include: {
+          asset: { select: { id: true, name: true, tagNumber: true } },
+          workOrder: { select: { id: true, orderNumber: true, status: true } },
+        },
+      }),
+      prisma.serviceRequest.count({ where }),
+    ]);
+
+    return res.json(buildPaginatedResponse(requests, total, page, limit));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getServiceRequestById(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const userId = req.user!.userId;
+    const role = req.user!.role;
+
+    const serviceRequest = await prisma.serviceRequest.findUnique({
+      where: { id },
+      include: {
+        asset: true,
+        workOrder: {
+          select: {
+            id: true,
+            orderNumber: true,
+            status: true,
+            planCodeSnapshot: true,
+            slaDeadline: true,
+            assignedTechnicianId: true,
+          },
+        },
+      },
+    });
+
+    if (!serviceRequest) {
+      return res.status(404).json({ error: "Service request not found." });
+    }
+
+    if (role === "CUSTOMER") {
+      const customer = await prisma.customerProfile.findUnique({
+        where: { userId },
+        select: { id: true },
+      });
+      if (!customer || serviceRequest.customerId !== customer.id) {
+        return res.status(403).json({
+          error: "You do not have permission to view this service request.",
+        });
+      }
+    }
+
+    return res.json({ serviceRequest });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export const updateRequestStatusSchema = z.object({
+  status: z.enum([ServiceRequestStatus.REVIEWING, ServiceRequestStatus.CANCELLED]),
+});
+
+const ALLOWED_TRIAGE_TRANSITIONS: Record<string, string[]> = {
+  [ServiceRequestStatus.NEW]: [
+    ServiceRequestStatus.REVIEWING,
+    ServiceRequestStatus.CANCELLED,
+  ],
+  [ServiceRequestStatus.REVIEWING]: [ServiceRequestStatus.CANCELLED],
+};
+
+export async function updateServiceRequestStatus(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const targetStatus = req.body.status as ServiceRequestStatus;
+
+    const existing = await prisma.serviceRequest.findUnique({
+      where: { id },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: "Service request not found." });
+    }
+
+    const allowedNext = ALLOWED_TRIAGE_TRANSITIONS[existing.status] ?? [];
+    if (!allowedNext.includes(targetStatus)) {
+      return res.status(400).json({
+        error: `Invalid triage transition from ${existing.status} to ${targetStatus}.`,
+      });
+    }
+
+    const updated = await prisma.serviceRequest.update({
+      where: { id },
+      data: { status: targetStatus },
+    });
+
+    return res.json({ serviceRequest: updated });
+  } catch (err) {
+    next(err);
+  }
+}
