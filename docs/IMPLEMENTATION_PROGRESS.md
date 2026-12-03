@@ -80,6 +80,21 @@ This document tracks all backend architectural milestones, database schema enhan
 
 ---
 
+### Stage 1 — Track A & Track B Operational Schema Expansion & Seeding ✅
+- **Date**: 04 December 2026
+- **Branch**: `pranta` (via `feat/stage1-operational-schema-and-seed`)
+- **Key Accomplishments**:
+  1. **Track A Schema Models (`prisma/schema.prisma`)**:
+     - Added `CoveragePlan`, `CustomerProfile`, `CustomerSubscription`, `VisitAllowance`, `VisitUsageLedger`, `CustomerAsset`, `ServiceRequest`, and `CustomerServiceConfirmation`.
+  2. **Track B Schema Models (`prisma/schema.prisma`)**:
+     - Added `WorkOrder`, `WorkOrderAssignmentHistory`, `WorkCompletionReport`, and `Notification`.
+  3. **Idempotent Seeding (`prisma/seed.ts`)**:
+     - Seeded all 4 `CoveragePlan` records (`PLAN_A`–`PLAN_D`), `CustomerProfile` (Pacific Fabrics EPZ), active `PLAN_B` subscription with `VisitAllowance` and `VisitUsageLedger`, 3 `CustomerAsset` records, 2 `ServiceRequest` records (`SR-1001`, `SR-1002`), and 1 `WorkOrder` (`WO-2001`).
+  4. **Governance**:
+     - Preserved all Milestone 1 models and excluded Track C models (`Invoice`, `Payment`, `LeaveRequest`, etc.) for Prity's Track C PR.
+
+---
+
 ## Release Verification Checklist
 
 - [x] Node.js 20 compatibility confirmed for all backend dependencies.
