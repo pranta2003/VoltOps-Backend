@@ -475,3 +475,147 @@ export async function updateWorkOrderStatus(
     next(err);
   }
 }
+
+export const completionReportSchema = z.object({
+  diagnosticFindings: z.string().min(3).max(2000),
+  workPerformed: z.string().min(3).max(2000),
+  materialsUsed: z.unknown().optional(),
+  partsReplaced: z.unknown().optional(),
+});
+
+export async function submitCompletionReport(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const userId = req.user!.userId;
+
+    const technician = await prisma.technicianProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!technician) {
+      return res.status(404).json({ error: "Technician profile not found." });
+    }
+
+    const workOrder = await prisma.workOrder.findUnique({
+      where: { id },
+      include: { completionReport: true },
+    });
+
+    if (!workOrder) {
+      return res.status(404).json({ error: "Work order not found." });
+    }
+
+    if (workOrder.assignedTechnicianId !== technician.id) {
+      return res.status(403).json({
+        error: "You can only submit completion reports for work orders assigned to you.",
+      });
+    }
+
+    if (workOrder.completionReport) {
+      return res.status(409).json({
+        error: "A completion report has already been submitted for this work order.",
+      });
+    }
+
+    const report = await prisma.workCompletionReport.create({
+      data: {
+        workOrderId: workOrder.id,
+        technicianId: technician.id,
+        diagnosticFindings: req.body.diagnosticFindings,
+        workPerformed: req.body.workPerformed,
+        materialsUsed: req.body.materialsUsed ?? undefined,
+        partsReplaced: req.body.partsReplaced ?? undefined,
+      },
+    });
+
+    return res.status(201).json({ completionReport: report });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function signOffWorkOrder(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const dispatcherId = req.user!.userId;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const workOrder = await tx.workOrder.findUnique({
+        where: { id },
+        include: {
+          completionReport: true,
+          customer: { select: { userId: true } },
+        },
+      });
+
+      if (!workOrder) {
+        throw new HttpError(404, "Work order not found.");
+      }
+
+      if (workOrder.status !== WorkOrderStatus.WORK_COMPLETED_AWAITING_CONFIRMATION) {
+        throw new HttpError(
+          400,
+          `Work order must be in WORK_COMPLETED_AWAITING_CONFIRMATION status before sign-off (current: ${workOrder.status}).`
+        );
+      }
+
+      if (!workOrder.completionReport) {
+        throw new HttpError(
+          400,
+          "A technician completion report is required before dispatcher sign-off."
+        );
+      }
+
+      const updated = await tx.workOrder.update({
+        where: { id: workOrder.id },
+        data: {
+          dispatcherSignedOff: true,
+          dispatcherSignedOffAt: new Date(),
+          dispatcherSignedOffBy: dispatcherId,
+          status: WorkOrderStatus.COMPLETED,
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: workOrder.customer.userId,
+          title: `Work Order ${workOrder.orderNumber} Completed`,
+          message: `Your service work order ${workOrder.orderNumber} has been signed off and completed.`,
+          type: "WORK_ORDER_COMPLETED",
+          link: `/work-orders/${workOrder.id}`,
+        },
+      });
+
+      return { workOrder: updated, customerUserId: workOrder.customer.userId };
+    });
+
+    emitToUser(result.customerUserId, "work-order:completed", {
+      workOrderId: result.workOrder.id,
+      orderNumber: result.workOrder.orderNumber,
+      status: result.workOrder.status,
+      dispatcherSignedOff: result.workOrder.dispatcherSignedOff,
+    });
+    emitToRole("dispatcher", "work-order:completed", {
+      workOrderId: result.workOrder.id,
+      orderNumber: result.workOrder.orderNumber,
+      status: result.workOrder.status,
+    });
+
+    await onWorkOrderCompleted(result.workOrder);
+
+    return res.json({ workOrder: result.workOrder });
+  } catch (err) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    next(err);
+  }
+}
