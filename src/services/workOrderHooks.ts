@@ -1,11 +1,22 @@
-import { WorkOrder } from "@prisma/client";
+import { InvoiceStatus, WorkOrder } from "@prisma/client";
+import { generateInvoiceForWorkOrder } from "./billingService";
 
 /**
  * Integration hook invoked after a work order is signed off and marked COMPLETED.
- * Track C (Billing & Invoices) can register or extend logic here without
- * coupling WorkOrder sign-off to invoice generation.
+ * Automatically triggers idempotent invoice generation in BDT (+ 5% VAT).
  */
 export async function onWorkOrderCompleted(workOrder: WorkOrder): Promise<void> {
-  // Stub hook for Track C invoice service integration.
-  void workOrder.id;
+  try {
+    await generateInvoiceForWorkOrder(workOrder.id, undefined, {
+      idempotent: true,
+      status: InvoiceStatus.ISSUED,
+      actorId: workOrder.dispatcherSignedOffBy ?? "SYSTEM",
+      actorName: "Dispatcher Sign-Off",
+    });
+  } catch (err) {
+    console.error(
+      `[workOrderHooks] Failed to auto-generate invoice for workOrder ${workOrder.id}:`,
+      err
+    );
+  }
 }

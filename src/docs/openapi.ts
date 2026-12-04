@@ -50,6 +50,10 @@ export const openApiSpec = {
       name: "Work Orders, Dispatch & Notifications",
       description: "Track B — Work order lifecycle, technician matching, and notifications",
     },
+    {
+      name: "Billing & Payments",
+      description: "Track C — BDT invoicing (5% VAT), idempotent payments, webhooks, and refunds",
+    },
   ],
   paths: {
     "/api/health": {
@@ -456,6 +460,167 @@ export const openApiSpec = {
         ],
         responses: {
           "200": { description: "Notification marked as read" },
+        },
+      },
+    },
+    "/api/invoices": {
+      get: {
+        tags: ["Billing & Payments"],
+        summary: "List invoices (paginated, filterable by status)",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "page", in: "query", schema: { type: "integer" } },
+          { name: "limit", in: "query", schema: { type: "integer" } },
+          {
+            name: "status",
+            in: "query",
+            schema: {
+              type: "string",
+              enum: ["DRAFT", "ISSUED", "PAID", "PARTIALLY_REFUNDED", "REFUNDED", "VOID"],
+            },
+          },
+        ],
+        responses: {
+          "200": { description: "Paginated list of invoices" },
+        },
+      },
+      post: {
+        tags: ["Billing & Payments"],
+        summary: "Create a BDT invoice with 5% VAT for a work order (ADMIN, DISPATCHER)",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["workOrderId", "items"],
+                properties: {
+                  workOrderId: { type: "string" },
+                  status: { type: "string", enum: ["DRAFT", "ISSUED"] },
+                  items: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      required: ["description", "quantity", "unitPrice"],
+                      properties: {
+                        description: { type: "string" },
+                        quantity: { type: "integer" },
+                        unitPrice: { type: "string", example: "1500.00" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "201": { description: "Invoice created" },
+          "409": { description: "Invoice already exists for this work order" },
+        },
+      },
+    },
+    "/api/invoices/{id}": {
+      get: {
+        tags: ["Billing & Payments"],
+        summary: "Get invoice details with items and payments",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Invoice details" },
+          "403": { description: "Forbidden (not invoice owner)" },
+          "404": { description: "Invoice not found" },
+        },
+      },
+    },
+    "/api/invoices/{id}/items": {
+      patch: {
+        tags: ["Billing & Payments"],
+        summary: "Update line items on a DRAFT invoice (blocked once ISSUED/PAID)",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Draft invoice items updated" },
+          "409": { description: "Invoice is immutable once issued" },
+        },
+      },
+    },
+    "/api/payments/initiate": {
+      post: {
+        tags: ["Billing & Payments"],
+        summary: "Initiate an idempotent payment for an invoice (CUSTOMER, ADMIN)",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["invoiceId", "provider", "idempotencyKey"],
+                properties: {
+                  invoiceId: { type: "string" },
+                  provider: { type: "string", enum: ["SSLCOMMERZ", "STRIPE", "MANUAL"] },
+                  idempotencyKey: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "201": { description: "Payment initiated" },
+          "200": { description: "Idempotent replay of existing payment" },
+        },
+      },
+    },
+    "/api/payments/webhooks/{provider}": {
+      post: {
+        tags: ["Billing & Payments"],
+        summary: "Process payment provider webhook (HMAC-SHA256 verified & idempotent)",
+        parameters: [
+          {
+            name: "provider",
+            in: "path",
+            required: true,
+            schema: { type: "string", enum: ["sslcommerz", "stripe"] },
+          },
+        ],
+        responses: {
+          "200": { description: "Webhook processed or duplicate no-op" },
+          "401": { description: "Invalid webhook signature" },
+        },
+      },
+    },
+    "/api/payments/{id}/refund": {
+      post: {
+        tags: ["Billing & Payments"],
+        summary: "Refund a succeeded payment in BDT (ADMIN only)",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["reason"],
+                properties: {
+                  amount: { type: "string", example: "500.00" },
+                  reason: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Refund completed and AuditLog recorded" },
+          "403": { description: "Forbidden (ADMIN only)" },
         },
       },
     },
