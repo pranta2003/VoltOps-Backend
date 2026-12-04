@@ -7,10 +7,9 @@ export const openApiSpec = {
       "VoltOps — AI-Powered Electrical Workforce & Service Management Platform REST API",
   },
   servers: [
-    {
-      url: "http://localhost:5000",
-      description: "Local development server",
-    },
+    { url: "/", description: "Current Server (Production / Local)" },
+    { url: "https://voltops-backend.onrender.com", description: "Production (Render)" },
+    { url: "http://localhost:5000", description: "Local Development" },
   ],
   components: {
     securitySchemes: {
