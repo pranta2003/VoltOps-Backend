@@ -1,6 +1,7 @@
 import { Server as HttpServer } from "http";
 import { Server as SocketIOServer, Socket } from "socket.io";
 import { TokenPayload, verifyToken } from "../utils/jwt";
+import { getAllowedOrigins } from "./cors";
 
 let io: SocketIOServer | null = null;
 
@@ -27,7 +28,7 @@ function extractToken(socket: Socket): string | null {
 export function initSocket(httpServer: HttpServer): SocketIOServer {
   io = new SocketIOServer(httpServer, {
     cors: {
-      origin: process.env.FRONTEND_URL || "http://localhost:5173",
+      origin: getAllowedOrigins(),
       credentials: true,
     },
   });

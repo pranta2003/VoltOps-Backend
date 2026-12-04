@@ -147,6 +147,21 @@ This document tracks all backend architectural milestones, database schema enhan
 
 ---
 
+### Stage 5 — Render Deployment Readiness, Production CORS Hardening & Live Smoke Test ✅
+- **Date**: 04 December 2026
+- **Branch**: `pranta` (via `feat/stage5-deployment-readiness`)
+- **Key Accomplishments**:
+  1. **Multi-Origin CORS & Reverse Proxy Support (`src/lib/cors.ts`, `src/app.ts`, `src/lib/socket.ts`)**:
+     - Enabled `app.set("trust proxy", 1)` for Render/cloud reverse proxies.
+     - Parsed `FRONTEND_URL` as comma-separated allowed origins (defaulting to `http://localhost:5173,https://voltops-frontend.vercel.app`) for both Express and Socket.io.
+  2. **Root Landing Route (`src/app.ts`)**:
+     - Added `GET /` returning `200` JSON with service status, `/api/health`, `/api/docs`, and `/api/docs.json` links.
+  3. **Render Blueprint & Smoke Test (`render.yaml`, `scripts/smoke-test.mjs`, `package.json`, `.env.example`)**:
+     - Added `render.yaml` web service blueprint and `npm run smoke` live API smoke test script.
+     - Added unit test in `tests/health.test.ts` verifying `GET /` (23 total passing tests across 6 suites).
+
+---
+
 ## Release Verification Checklist
 
 - [x] Node.js 20 compatibility confirmed for all backend dependencies.
