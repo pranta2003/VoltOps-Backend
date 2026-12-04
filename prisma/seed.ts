@@ -12,6 +12,7 @@
 // ============================================================================
 
 import {
+  Prisma,
   PrismaClient,
   Role,
   TechnicianStatus,
@@ -21,6 +22,8 @@ import {
   ServiceRequestPriority,
   ServiceRequestStatus,
   WorkOrderStatus,
+  InvoiceStatus,
+  LeaveRequestStatus,
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
@@ -361,6 +364,78 @@ async function main() {
       notes: "Initial seeded work order conversion for SR-1001",
     },
   });
+
+  // --- Track C: 1 Sample Invoice (BDT + 5% VAT) & 1 Sample LeaveRequest ---
+  const existingInvoice = await prisma.invoice.findUnique({
+    where: { invoiceNumber: "INV-3001" },
+  });
+
+  if (!existingInvoice) {
+    const subtotal = new Prisma.Decimal("8000.00");
+    const vatRate = new Prisma.Decimal("0.0500");
+    const vatAmount = new Prisma.Decimal("400.00");
+    const totalAmount = new Prisma.Decimal("8400.00");
+    const now = new Date();
+    const dueDate = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+
+    await prisma.invoice.create({
+      data: {
+        invoiceNumber: "INV-3001",
+        workOrderId: wo1.id,
+        customerId: customerProfile.id,
+        currency: "BDT",
+        subtotal,
+        vatRate,
+        vatAmount,
+        totalAmount,
+        status: InvoiceStatus.ISSUED,
+        issuedAt: now,
+        dueDate,
+        items: {
+          create: [
+            {
+              description: "500kVA Generator Diagnostic & AVR Calibration",
+              quantity: 1,
+              unitPrice: new Prisma.Decimal("5000.00"),
+              lineTotal: new Prisma.Decimal("5000.00"),
+            },
+            {
+              description: "Replacement Voltage Regulator Module",
+              quantity: 2,
+              unitPrice: new Prisma.Decimal("1500.00"),
+              lineTotal: new Prisma.Decimal("3000.00"),
+            },
+          ],
+        },
+      },
+    });
+  }
+
+  if (techProfile) {
+    const existingLeave = await prisma.leaveRequest.findFirst({
+      where: {
+        technicianId: techProfile.id,
+        reason: "Annual family leave",
+      },
+    });
+
+    if (!existingLeave) {
+      const leaveStart = new Date();
+      leaveStart.setDate(leaveStart.getDate() + 7);
+      const leaveEnd = new Date(leaveStart);
+      leaveEnd.setDate(leaveEnd.getDate() + 2);
+
+      await prisma.leaveRequest.create({
+        data: {
+          technicianId: techProfile.id,
+          startDate: leaveStart,
+          endDate: leaveEnd,
+          reason: "Annual family leave",
+          status: LeaveRequestStatus.PENDING,
+        },
+      });
+    }
+  }
 
   console.log("Seed complete. Test accounts (all use password: password123):");
   console.log(`  Admin:      ${admin.email}`);
