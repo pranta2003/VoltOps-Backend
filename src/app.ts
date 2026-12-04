@@ -16,11 +16,6 @@ export function createApp() {
 
   app.use(express.json()); // lets us read JSON request bodies as req.body
 
-  // Simple route to quickly confirm the server is alive (visit it in a browser).
-  app.get("/api/health", (req, res) => {
-    res.json({ status: "ok", message: "VoltOps API is running." });
-  });
-
   app.use("/api", routes);
 
   // Catch requests to routes that don't exist.
