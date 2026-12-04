@@ -11,6 +11,7 @@ import {
 } from "@prisma/client";
 import { z } from "zod";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
+import { deleteCache } from "../lib/redis";
 import { computeSlaDeadline, evaluateArrivalSla } from "../services/slaService";
 import {
   assertValidWorkOrderTransition,
@@ -246,6 +247,8 @@ export async function createWorkOrderFromRequest(
 
       return created;
     });
+
+    await deleteCache(`sub:${workOrder.customerId}`);
 
     emitToRole("dispatcher", "work-order:created", {
       workOrderId: workOrder.id,

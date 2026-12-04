@@ -17,3 +17,7 @@ services:
         sync: false
       - key: FRONTEND_URL
         sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: DATABASE_REPLICA_URL
+        sync: false

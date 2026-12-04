@@ -5,6 +5,11 @@ import routes from "./routes";
 import { openApiSpec } from "./docs/openapi";
 import { errorHandler } from "./middleware/errorHandler";
 import { getAllowedOrigins } from "./lib/cors";
+import { cloudflareMiddleware } from "./middleware/cloudflare";
+import {
+  createApiRateLimiter,
+  createAuthRateLimiter,
+} from "./middleware/rateLimit";
 
 export function createApp() {
   const app = express();
@@ -21,6 +26,7 @@ export function createApp() {
   );
 
   app.use(express.json()); // lets us read JSON request bodies as req.body
+  app.use(cloudflareMiddleware);
 
   app.get("/", (req, res) => {
     res.status(200).json({
@@ -37,7 +43,8 @@ export function createApp() {
   });
   app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openApiSpec));
 
-  app.use("/api", routes);
+  app.use("/api/auth", createAuthRateLimiter());
+  app.use("/api", createApiRateLimiter(), routes);
 
   // Catch requests to routes that don't exist.
   app.use((req, res) => {
