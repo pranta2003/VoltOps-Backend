@@ -200,6 +200,27 @@ This document tracks all backend architectural milestones, database schema enhan
 
 ---
 
+### Stage 6 — Production Infrastructure (Docker, Redis, Read Replicas & Cloudflare Readiness) ✅
+- **Date**: 05 December 2026
+- **Branch**: `pranta` (via `feat/stage6-docker-redis-replication-cloudflare`)
+- **Key Accomplishments**:
+  1. **Docker Containerization (`.dockerignore`, `Dockerfile`, `docker-compose.yml`)**:
+     - Added multi-stage `node:20-alpine` `Dockerfile` running as non-root `node` user with `/api/health` `HEALTHCHECK`.
+     - Added `docker-compose.yml` orchestrating `postgres:16-alpine`, `redis:7-alpine`, and `api` with healthchecks and volumes.
+  2. **Redis Caching & Rate Limiting (`src/lib/redis.ts`, `src/middleware/rateLimit.ts`, `src/controllers/customerController.ts`, `src/controllers/workOrderController.ts`)**:
+     - Added `ioredis` client initialized only when `REDIS_URL` is set, with safe `getCache`, `setCache`, `deleteCache`, and `pingRedis` helpers.
+     - Added Redis/in-memory rate limiters for `/api/auth` (30/15m) and `/api` (200/15m) keyed by `CF-Connecting-IP` → `X-Forwarded-For` → `req.ip`.
+     - Added 60s Redis caching on `GET /api/customers/subscription` (`sub:<customerId>`) with automatic invalidation on work-order visit deduction.
+  3. **Prisma Read-Replica Support (`src/lib/prisma.ts`)**:
+     - Integrated `@prisma/extension-read-replicas` when `DATABASE_REPLICA_URL` is configured, with `isReadReplicaEnabled()` helper.
+  4. **Cloudflare Readiness & Health Check (`src/middleware/cloudflare.ts`, `src/app.ts`, `src/controllers/healthController.ts`, `.env.example`, `render.yaml`)**:
+     - Attached `req.clientIp` and enforced `Cache-Control: no-store` on `/api/*` (while allowing short public caching on `/` and `/api/docs.json`).
+     - Upgraded `GET /api/health` to report `redis` and `readReplica` statuses.
+  5. **Testing**:
+     - Added `tests/infrastructure.test.ts` covering Redis fallback, Cloudflare IP/cache headers, rate limiting, and `/api/health`.
+
+---
+
 ## Release Verification Checklist
 
 - [x] Node.js 20 compatibility confirmed for all backend dependencies.

@@ -5,5 +5,18 @@
 // Importing `prisma` from here instead means everyone shares one connection.
 
 import { PrismaClient } from "@prisma/client";
+import { readReplicas } from "@prisma/extension-read-replicas";
 
-export const prisma = new PrismaClient();
+const replicaUrl = process.env.DATABASE_REPLICA_URL?.trim();
+
+const baseClient = new PrismaClient();
+
+export const prisma: PrismaClient = replicaUrl
+  ? (baseClient.$extends(
+      readReplicas({ url: replicaUrl })
+    ) as unknown as PrismaClient)
+  : baseClient;
+
+export function isReadReplicaEnabled(): boolean {
+  return Boolean(replicaUrl);
+}
