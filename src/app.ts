@@ -1,6 +1,8 @@
 import express from "express";
 import cors from "cors";
+import swaggerUi from "swagger-ui-express";
 import routes from "./routes";
+import { openApiSpec } from "./docs/openapi";
 import { errorHandler } from "./middleware/errorHandler";
 
 export function createApp() {
@@ -15,6 +17,11 @@ export function createApp() {
   );
 
   app.use(express.json()); // lets us read JSON request bodies as req.body
+
+  app.get("/api/docs.json", (req, res) => {
+    res.json(openApiSpec);
+  });
+  app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openApiSpec));
 
   app.use("/api", routes);
 
