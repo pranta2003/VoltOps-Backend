@@ -54,6 +54,18 @@ export const openApiSpec = {
       name: "Billing & Payments",
       description: "Track C — BDT invoicing (5% VAT), idempotent payments, webhooks, and refunds",
     },
+    {
+      name: "Dispatcher Dashboard",
+      description: "Live dispatcher metrics, work orders, service requests, and operational events",
+    },
+    {
+      name: "Technicians & Leave",
+      description: "Track C (Part 2) — Technician passport, duty status, and leave management",
+    },
+    {
+      name: "Admin Governance",
+      description: "Track C (Part 2) — User management, technician verification, and audit logs",
+    },
   ],
   paths: {
     "/api/health": {
@@ -622,6 +634,170 @@ export const openApiSpec = {
           "200": { description: "Refund completed and AuditLog recorded" },
           "403": { description: "Forbidden (ADMIN only)" },
         },
+      },
+    },
+    "/api/auth/google": {
+      post: {
+        tags: ["Auth"],
+        summary: "Authenticate with a Firebase Google ID token",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  idToken: { type: "string" },
+                  credential: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "JWT token and user profile" },
+          "400": { description: "Missing idToken or credential" },
+          "401": { description: "Invalid or expired Google ID token" },
+        },
+      },
+    },
+    "/api/dispatcher/metrics": {
+      get: {
+        tags: ["Dispatcher Dashboard"],
+        summary: "Get live dispatcher dashboard metrics",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "Active/unassigned work orders, pending requests, available technicians, SLA rate" },
+          "403": { description: "Forbidden (DISPATCHER or ADMIN only)" },
+        },
+      },
+    },
+    "/api/dispatcher/work-orders": {
+      get: {
+        tags: ["Dispatcher Dashboard"],
+        summary: "List paginated/filtered work orders for dispatcher",
+        security: [{ bearerAuth: [] }],
+        responses: { "200": { description: "Paginated work orders" } },
+      },
+    },
+    "/api/dispatcher/requests": {
+      get: {
+        tags: ["Dispatcher Dashboard"],
+        summary: "List filtered service requests for dispatcher",
+        security: [{ bearerAuth: [] }],
+        responses: { "200": { description: "Paginated service requests" } },
+      },
+    },
+    "/api/dispatcher/events": {
+      get: {
+        tags: ["Dispatcher Dashboard"],
+        summary: "Get recent operational events feed (newest-first)",
+        security: [{ bearerAuth: [] }],
+        responses: { "200": { description: "Recent assignment, audit, and notification events" } },
+      },
+    },
+    "/api/technicians": {
+      get: {
+        tags: ["Technicians & Leave"],
+        summary: "List technicians (filterable by status, trade, verified)",
+        security: [{ bearerAuth: [] }],
+        responses: { "200": { description: "Paginated technician list" } },
+      },
+    },
+    "/api/technicians/me": {
+      get: {
+        tags: ["Technicians & Leave"],
+        summary: "Get authenticated technician passport and active work order count",
+        security: [{ bearerAuth: [] }],
+        responses: { "200": { description: "Technician passport profile" } },
+      },
+    },
+    "/api/technicians/me/status": {
+      patch: {
+        tags: ["Technicians & Leave"],
+        summary: "Toggle technician duty status (AVAILABLE | BUSY | OFF_DUTY)",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "Updated technician status" },
+          "409": { description: "Blocked by active approved leave" },
+        },
+      },
+    },
+    "/api/leave-requests": {
+      post: {
+        tags: ["Technicians & Leave"],
+        summary: "Submit a leave request (TECHNICIAN)",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "201": { description: "Leave request created" },
+          "409": { description: "Overlapping pending/approved leave exists" },
+        },
+      },
+      get: {
+        tags: ["Technicians & Leave"],
+        summary: "List leave requests (own for technician, all for dispatcher/admin)",
+        security: [{ bearerAuth: [] }],
+        responses: { "200": { description: "Paginated leave requests" } },
+      },
+    },
+    "/api/leave-requests/{id}/review": {
+      patch: {
+        tags: ["Technicians & Leave"],
+        summary: "Approve or reject a leave request (ADMIN / DISPATCHER)",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: { "200": { description: "Leave request reviewed and AuditLog recorded" } },
+      },
+    },
+    "/api/admin/users": {
+      get: {
+        tags: ["Admin Governance"],
+        summary: "List users filterable by role and isActive (ADMIN)",
+        security: [{ bearerAuth: [] }],
+        responses: { "200": { description: "Paginated user list" } },
+      },
+    },
+    "/api/admin/users/{id}/role": {
+      patch: {
+        tags: ["Admin Governance"],
+        summary: "Update user role or active status (ADMIN)",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "User updated and AuditLog recorded" },
+          "400": { description: "Self-demotion or self-deactivation blocked" },
+        },
+      },
+    },
+    "/api/admin/verifications": {
+      get: {
+        tags: ["Admin Governance"],
+        summary: "List technician verification records (ADMIN)",
+        security: [{ bearerAuth: [] }],
+        responses: { "200": { description: "Paginated verification records" } },
+      },
+    },
+    "/api/admin/verifications/{id}": {
+      patch: {
+        tags: ["Admin Governance"],
+        summary: "Approve or reject a technician verification (ADMIN)",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: { "200": { description: "Verification updated and AuditLog recorded" } },
+      },
+    },
+    "/api/admin/audit-logs": {
+      get: {
+        tags: ["Admin Governance"],
+        summary: "Query immutable audit logs (ADMIN)",
+        security: [{ bearerAuth: [] }],
+        responses: { "200": { description: "Paginated audit logs" } },
       },
     },
   },

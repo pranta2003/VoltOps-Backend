@@ -180,6 +180,26 @@ This document tracks all backend architectural milestones, database schema enhan
 
 ---
 
+### Stage 7 — Google Auth, Dispatcher Dashboard Routes & Track C (Part 2): Leave, Admin & Audit Logs ✅
+- **Date**: 05 December 2026
+- **Branch**: `pranta` (via `feat/track-c-part2-google-auth-and-hr-admin`)
+- **Key Accomplishments**:
+  1. **Firebase Google Sign-In (`src/controllers/authController.ts`, `src/routes/authRoutes.ts`)**:
+     - Implemented `POST /api/auth/google` verifying Firebase ID tokens against Google's official X.509 certificates (`jsonwebtoken`, `RS256`, `aud` & `iss` checks) and returning `{ token, user }` (creating `CUSTOMER` user + `CustomerProfile` on first login).
+  2. **Live Dispatcher Dashboard Routes (`src/controllers/dispatcherController.ts`, `src/routes/dispatcherRoutes.ts`)**:
+     - Implemented `GET /api/dispatcher/metrics`, `GET /api/dispatcher/work-orders`, `GET /api/dispatcher/requests`, and `GET /api/dispatcher/events` (`DISPATCHER`, `ADMIN`).
+  3. **Technician Passport & Leave Management (`src/controllers/technicianController.ts`, `src/controllers/leaveController.ts`, `src/routes/leaveRoutes.ts`)**:
+     - Enhanced `GET /api/technicians` (filterable by `status`, `trade`, `verified`) and `GET /api/technicians/me` (passport + `activeWorkOrderCount`).
+     - Added `PATCH /api/technicians/me/status` (`AVAILABLE | BUSY | OFF_DUTY`, blocked when approved leave covers today).
+     - Added `POST /api/leave-requests` (overlap check `409`), `GET /api/leave-requests`, and `PATCH /api/leave-requests/:id/review` (transactional `ON_LEAVE` sync + `AuditLog`).
+  4. **Admin Governance & Audit Logs (`src/controllers/adminController.ts`, `src/routes/adminRoutes.ts`, `src/docs/openapi.ts`)**:
+     - Added `GET /api/admin/users`, `PATCH /api/admin/users/:id/role` (self-demotion/self-deactivation blocked `400` + `AuditLog`), `GET /api/admin/verifications`, `PATCH /api/admin/verifications/:id`, and `GET /api/admin/audit-logs`.
+     - Documented all new endpoints in `src/docs/openapi.ts`.
+  5. **Testing**:
+     - Added `tests/trackCAdminLeave.test.ts` (38 total passing tests across 8 suites).
+
+---
+
 ## Release Verification Checklist
 
 - [x] Node.js 20 compatibility confirmed for all backend dependencies.
