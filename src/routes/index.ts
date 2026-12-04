@@ -6,6 +6,7 @@ import customerRoutes from "./customerRoutes";
 import requestRoutes from "./requestRoutes";
 import workOrderRoutes from "./workOrderRoutes";
 import dispatchRoutes from "./dispatchRoutes";
+import dispatcherRoutes from "./dispatcherRoutes";
 import notificationRoutes from "./notificationRoutes";
 import { invoiceRoutes, paymentRoutes } from "./billingRoutes";
 
@@ -19,6 +20,7 @@ router.use("/customers", customerRoutes);
 router.use("/requests", requestRoutes);
 router.use("/work-orders", workOrderRoutes);
 router.use("/dispatch", dispatchRoutes);
+router.use("/dispatcher", dispatcherRoutes);
 router.use("/notifications", notificationRoutes);
 router.use("/invoices", invoiceRoutes);
 router.use("/payments", paymentRoutes);
