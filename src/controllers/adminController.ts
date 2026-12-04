@@ -159,7 +159,7 @@ export async function updateUserRoleOrStatus(
       return { user: updatedUser } as const;
     });
 
-    if ("errorStatus" in result) {
+    if ("errorStatus" in result && typeof result.errorStatus === "number") {
       return res.status(result.errorStatus).json({ error: result.error });
     }
 
@@ -297,7 +297,7 @@ export async function reviewVerification(
       return { verification: updatedVerification } as const;
     });
 
-    if ("errorStatus" in result) {
+    if ("errorStatus" in result && typeof result.errorStatus === "number") {
       return res.status(result.errorStatus).json({ error: result.error });
     }
 
