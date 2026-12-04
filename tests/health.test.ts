@@ -27,6 +27,17 @@ describe("Stage 4 — Health Check & OpenAPI Docs", () => {
     vi.clearAllMocks();
   });
 
+  it("GET / returns 200 with service metadata, health, and docs links", async () => {
+    const res = await request(app).get("/");
+
+    expect(res.status).toBe(200);
+    expect(res.body.service).toBe("VoltOps Backend API");
+    expect(res.body.status).toBe("running");
+    expect(res.body.health).toBe("/api/health");
+    expect(res.body.docs).toBe("/api/docs");
+    expect(res.body.openApiJson).toBe("/api/docs.json");
+  });
+
   it("GET /api/health returns 200 with database: connected when $queryRaw succeeds", async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([{ "?column?": 1 }]);
 
