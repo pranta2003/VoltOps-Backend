@@ -41,7 +41,47 @@ export function createApp() {
   app.get("/api/docs.json", (req, res) => {
     res.json(openApiSpec);
   });
-  app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openApiSpec));
+  const swaggerAutoAuthScript = `
+    (function () {
+      if (typeof window === "undefined" || typeof window.fetch !== "function" || window.__voltOpsSwaggerFetchWrapped) {
+        return;
+      }
+      window.__voltOpsSwaggerFetchWrapped = true;
+      var originalFetch = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        var url = typeof input === "string" ? input : (input && input.url) || "";
+        var method = ((init && init.method) || (typeof input === "object" && input && input.method) || "GET").toUpperCase();
+        return originalFetch(input, init).then(function (response) {
+          if (method === "POST" && url.indexOf("/api/auth/login") !== -1 && response && response.status === 200) {
+            response
+              .clone()
+              .json()
+              .then(function (body) {
+                var token = (body && body.token) || (body && body.data && body.data.token);
+                if (token && window.ui && typeof window.ui.preauthorizeApiKey === "function") {
+                  window.ui.preauthorizeApiKey("bearerAuth", token);
+                }
+              })
+              .catch(function () {});
+          }
+          return response;
+        });
+      };
+    })();
+  `;
+  app.get("/api/docs/auto-auth.js", (_req, res) => {
+    res.type("application/javascript").send(swaggerAutoAuthScript);
+  });
+  app.use(
+    "/api/docs",
+    swaggerUi.serve,
+    swaggerUi.setup(openApiSpec, {
+      swaggerOptions: {
+        persistAuthorization: true,
+      },
+      customJs: "/api/docs/auto-auth.js",
+    })
+  );
 
   app.use("/api/auth", createAuthRateLimiter());
   app.use("/api", createApiRateLimiter(), routes);
