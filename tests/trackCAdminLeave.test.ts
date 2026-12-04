@@ -69,8 +69,10 @@ vi.mock("@prisma/client", async () => {
   };
 });
 
-import app from "../src/app";
+import { createApp } from "../src/app";
 import { signToken } from "../src/utils/jwt";
+
+const app = createApp();
 
 function makeToken(role: string, userId = "user_1", email = "user@voltops.io") {
   return signToken({ userId, role, email });
