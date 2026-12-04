@@ -234,7 +234,7 @@ export async function reviewLeaveRequest(
       return { leaveRequest: updatedLeave } as const;
     });
 
-    if ("error" in result) {
+    if ("errorStatus" in result) {
       return res.status(result.errorStatus).json({ error: result.error });
     }
 
