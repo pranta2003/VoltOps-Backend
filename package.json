@@ -11,6 +11,7 @@
     "prisma:migrate": "prisma migrate dev --name init",
     "prisma:studio": "prisma studio",
     "seed": "ts-node prisma/seed.ts",
+    "smoke": "node scripts/smoke-test.mjs",
     "test": "vitest run"
   },
   "dependencies": {
