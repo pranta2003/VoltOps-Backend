@@ -104,8 +104,47 @@ export const openApiSpec = {
                 type: "object",
                 required: ["email", "password"],
                 properties: {
-                  email: { type: "string", format: "email" },
-                  password: { type: "string" },
+                  email: {
+                    type: "string",
+                    format: "email",
+                    default: "customer@voltops.test",
+                    example: "customer@voltops.test",
+                  },
+                  password: {
+                    type: "string",
+                    default: "password123",
+                    example: "password123",
+                  },
+                },
+              },
+              examples: {
+                customer: {
+                  summary: "Customer (customer@voltops.test)",
+                  value: {
+                    email: "customer@voltops.test",
+                    password: "password123",
+                  },
+                },
+                dispatcher: {
+                  summary: "Dispatcher (dispatcher@voltops.test)",
+                  value: {
+                    email: "dispatcher@voltops.test",
+                    password: "password123",
+                  },
+                },
+                technician: {
+                  summary: "Technician (technician@voltops.test)",
+                  value: {
+                    email: "technician@voltops.test",
+                    password: "password123",
+                  },
+                },
+                admin: {
+                  summary: "Admin (admin@voltops.test)",
+                  value: {
+                    email: "admin@voltops.test",
+                    password: "password123",
+                  },
                 },
               },
             },
