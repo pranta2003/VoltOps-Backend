@@ -145,6 +145,31 @@ BASE_URL=https://your-service.onrender.com npm run smoke
 
 ---
 
+## 6. Production Infrastructure (Docker, Redis, Read Replicas & Cloudflare)
+
+### Docker & Local Full-Stack Compose
+Build and run the full stack (`postgres`, `redis`, and `api`) locally with Docker Compose:
+```bash
+docker compose up --build
+```
+- The multi-stage `Dockerfile` (`node:20-alpine`) compiles TypeScript in a builder stage and runs as the non-root `node` user on port `5000` with a `/api/health` `HEALTHCHECK`.
+
+### Redis Caching & Rate Limiting (`REDIS_URL`)
+- `REDIS_URL` is **optional**. When set, `ioredis` powers:
+  - Fixed-window rate limiting (`INCR` + `EXPIRE`) on `/api/auth` (30 req / 15 min) and `/api` (200 req / 15 min).
+  - 60-second response caching for `GET /api/customers/subscription` (`sub:<customerId>`), automatically invalidated when a work order deducts a visit.
+- When `REDIS_URL` is unset or unreachable, the API gracefully falls back to an in-memory rate-limit `Map` and skips cache reads/writes without crashing.
+
+### PostgreSQL Read Replicas (`DATABASE_REPLICA_URL`)
+- `DATABASE_REPLICA_URL` is **optional**. When set, `@prisma/extension-read-replicas` routes read queries to the replica while writes go to the primary `DATABASE_URL`.
+- `GET /api/health` reports `redis` (`"connected" | "disabled" | "disconnected"`) and `readReplica` (`"enabled" | "disabled"`).
+
+### Cloudflare Setup
+- `src/middleware/cloudflare.ts` extracts the real client IP via `CF-Connecting-IP` → `X-Forwarded-For` → `req.ip` and attaches `req.clientIp`.
+- Sets `Cache-Control: no-store` on `/api/*` responses so Cloudflare never caches private user data, while allowing short public caching on `GET /` and `GET /api/docs.json`.
+
+---
+
 <div align="center">
   <img src="./docs/assets/voltops-footer-wave.svg" alt="VoltOps Footer" width="100%" />
 </div>
