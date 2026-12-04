@@ -22,6 +22,16 @@ export function createApp() {
 
   app.use(express.json()); // lets us read JSON request bodies as req.body
 
+  app.get("/", (req, res) => {
+    res.status(200).json({
+      service: "VoltOps Backend API",
+      status: "running",
+      health: "/api/health",
+      docs: "/api/docs",
+      openApiJson: "/api/docs.json",
+    });
+  });
+
   app.get("/api/docs.json", (req, res) => {
     res.json(openApiSpec);
   });
