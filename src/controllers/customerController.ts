@@ -3,6 +3,7 @@ import { PrismaClient, SubscriptionStatus, AssetStatus } from "@prisma/client";
 import { z } from "zod";
 import { canonicalTradeSchema } from "../constants/trades";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
+import { getCache, setCache } from "../lib/redis";
 
 const prisma = new PrismaClient();
 
@@ -22,8 +23,30 @@ export async function getCustomerSubscription(
           ? { id: String(req.query.customerId) }
           : { userId };
 
+    let knownCustomerId =
+      role !== "CUSTOMER" && req.query.customerId
+        ? String(req.query.customerId)
+        : null;
+
+    if (!knownCustomerId) {
+      const profile = await prisma.customerProfile.findFirst({
+        where: whereClause,
+        select: { id: true },
+      });
+      if (!profile) {
+        return res.status(404).json({ error: "Customer profile not found." });
+      }
+      knownCustomerId = profile.id;
+    }
+
+    const cacheKey = `sub:${knownCustomerId}`;
+    const cached = await getCache<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
+
     const customer = await prisma.customerProfile.findFirst({
-      where: whereClause,
+      where: { id: knownCustomerId },
       include: {
         subscriptions: {
           where: { status: SubscriptionStatus.ACTIVE },
@@ -55,7 +78,7 @@ export async function getCustomerSubscription(
 
     const isPlanD = activeSub.plan.code === "PLAN_D";
 
-    return res.json({
+    const payload = {
       customerId: customer.id,
       companyName: customer.companyName,
       subscription: {
@@ -85,7 +108,11 @@ export async function getCustomerSubscription(
             }
           : null,
       },
-    });
+    };
+
+    await setCache(cacheKey, payload, 60);
+
+    return res.json(payload);
   } catch (err) {
     next(err);
   }
