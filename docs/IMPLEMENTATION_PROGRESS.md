@@ -162,6 +162,24 @@ This document tracks all backend architectural milestones, database schema enhan
 
 ---
 
+### Stage 6 — Track C (Part 1): Schema Expansion, Decimal BDT Invoicing (5% VAT) & Idempotent Payments ✅
+- **Date**: 05 December 2026
+- **Branch**: `pranta` (via `feat/track-c-part1-schema-and-billing`)
+- **Key Accomplishments**:
+  1. **Track C Schema & Idempotent Seeding (`prisma/schema.prisma`, `prisma/seed.ts`)**:
+     - Added `Invoice`, `InvoiceItem`, `Payment`, `PaymentAttempt`, `PaymentWebhookEvent`, `Refund`, `LeaveRequest`, and `TechnicianVerification` models plus `BILLING` `AuditCategory`.
+     - Seeded idempotent sample BDT invoice (`INV-3001` with 5% VAT) and sample `LeaveRequest`.
+  2. **Deterministic Decimal Billing & WorkOrder Hook (`src/services/billingService.ts`, `src/services/workOrderHooks.ts`)**:
+     - Implemented `Prisma.Decimal` BDT + 5% VAT math (`calculateInvoiceTotals`), transactional `generateInvoiceForWorkOrder` with unique `workOrderId` enforcement (`409`), `AuditLog` entries, and issued line-item immutability (`409`).
+     - Wired `onWorkOrderCompleted` to trigger idempotent invoice generation on work order sign-off.
+  3. **Idempotent Payments, Webhooks & Refunds (`src/services/paymentService.ts`, `src/controllers/billingController.ts`, `src/routes/billingRoutes.ts`, `src/docs/openapi.ts`)**:
+     - Implemented `POST /api/payments/initiate` (`idempotencyKey`), `POST /api/payments/webhooks/:provider` (HMAC-SHA256 verification + `PaymentWebhookEvent.eventId` idempotency), `POST /api/payments/:id/refund` (`ADMIN` only), and `GET/POST/PATCH /api/invoices`.
+     - Documented all Track C billing & payment endpoints in `src/docs/openapi.ts`.
+  4. **Testing**:
+     - Added `tests/billing.test.ts` (28 total passing tests across 7 suites).
+
+---
+
 ## Release Verification Checklist
 
 - [x] Node.js 20 compatibility confirmed for all backend dependencies.

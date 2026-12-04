@@ -7,6 +7,7 @@ import requestRoutes from "./requestRoutes";
 import workOrderRoutes from "./workOrderRoutes";
 import dispatchRoutes from "./dispatchRoutes";
 import notificationRoutes from "./notificationRoutes";
+import { invoiceRoutes, paymentRoutes } from "./billingRoutes";
 
 const router = Router();
 
@@ -19,5 +20,7 @@ router.use("/requests", requestRoutes);
 router.use("/work-orders", workOrderRoutes);
 router.use("/dispatch", dispatchRoutes);
 router.use("/notifications", notificationRoutes);
+router.use("/invoices", invoiceRoutes);
+router.use("/payments", paymentRoutes);
 
 export default router;
