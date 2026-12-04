@@ -4,14 +4,18 @@ import swaggerUi from "swagger-ui-express";
 import routes from "./routes";
 import { openApiSpec } from "./docs/openapi";
 import { errorHandler } from "./middleware/errorHandler";
+import { getAllowedOrigins } from "./lib/cors";
 
 export function createApp() {
   const app = express();
 
-  // Allow the frontend (a different port/domain) to call this API.
+  // Trust the first proxy hop (e.g. Render/cloud reverse proxies).
+  app.set("trust proxy", 1);
+
+  // Allow configured frontend origins to call this API.
   app.use(
     cors({
-      origin: process.env.FRONTEND_URL || "http://localhost:5173",
+      origin: getAllowedOrigins(),
       credentials: true,
     })
   );
