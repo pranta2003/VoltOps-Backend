@@ -126,6 +126,25 @@ git push origin bani
 
 ---
 
+## 5. Deploy on Render & Live Smoke Test
+
+### Deploy on Render
+This repository includes a `render.yaml` blueprint configured for Node.js:
+- **Build Command:** `npm ci && npx prisma generate && npm run build`
+- **Start Command:** `npx prisma migrate deploy && npm start`
+- **Health Check Path:** `/api/health`
+- **Required Environment Variables:** `DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL` (comma-separated allowed origins, e.g. `http://localhost:5173,https://voltops-frontend.vercel.app`), `NODE_ENV=production`
+
+### Live API Smoke Test
+Run the zero-dependency smoke test against a running server (defaults to `http://localhost:5000`):
+```bash
+npm run smoke
+# or against a deployed URL:
+BASE_URL=https://your-service.onrender.com npm run smoke
+```
+
+---
+
 <div align="center">
   <img src="./docs/assets/voltops-footer-wave.svg" alt="VoltOps Footer" width="100%" />
 </div>
