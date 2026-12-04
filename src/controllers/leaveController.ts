@@ -1,0 +1,245 @@
+import { Request, Response, NextFunction } from "express";
+import {
+  AuditCategory,
+  AuditSeverity,
+  LeaveRequestStatus,
+  Role,
+  TechnicianStatus,
+} from "@prisma/client";
+import { z } from "zod";
+import { prisma } from "../lib/prisma";
+import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
+
+export const createLeaveRequestSchema = z
+  .object({
+    startDate: z.coerce.date(),
+    endDate: z.coerce.date(),
+    reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(1000),
+  })
+  .refine((data) => data.endDate.getTime() >= data.startDate.getTime(), {
+    message: "endDate must be greater than or equal to startDate.",
+    path: ["endDate"],
+  });
+
+export const reviewLeaveRequestSchema = z.object({
+  status: z.enum(["APPROVED", "REJECTED"]),
+  reviewNotes: z.string().trim().max(1000).optional(),
+});
+
+// ----------------------------------------------------------------------------
+// POST /api/leave-requests
+// ----------------------------------------------------------------------------
+export async function createLeaveRequest(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const parsed = createLeaveRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.errors[0].message });
+    }
+
+    const { startDate, endDate, reason } = parsed.data;
+
+    const profile = await prisma.technicianProfile.findUnique({
+      where: { userId: req.user!.userId },
+      select: { id: true },
+    });
+
+    if (!profile) {
+      return res.status(404).json({ error: "Technician profile not found." });
+    }
+
+    const overlapping = await prisma.leaveRequest.findFirst({
+      where: {
+        technicianId: profile.id,
+        status: {
+          in: [LeaveRequestStatus.PENDING, LeaveRequestStatus.APPROVED],
+        },
+        startDate: { lte: endDate },
+        endDate: { gte: startDate },
+      },
+    });
+
+    if (overlapping) {
+      return res.status(409).json({
+        error: "You already have a pending or approved leave request overlapping these dates.",
+      });
+    }
+
+    const leaveRequest = await prisma.leaveRequest.create({
+      data: {
+        technicianId: profile.id,
+        startDate,
+        endDate,
+        reason,
+        status: LeaveRequestStatus.PENDING,
+      },
+    });
+
+    return res.status(201).json({ leaveRequest });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// GET /api/leave-requests
+// ----------------------------------------------------------------------------
+export async function listLeaveRequests(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { page, limit, skip, sortBy, sortOrder } = parsePagination(
+      req.query as Record<string, unknown>,
+      ["createdAt", "startDate", "endDate", "status"],
+      "createdAt"
+    );
+
+    const where: Record<string, unknown> = {};
+
+    if (req.user!.role === Role.TECHNICIAN) {
+      const profile = await prisma.technicianProfile.findUnique({
+        where: { userId: req.user!.userId },
+        select: { id: true },
+      });
+      if (!profile) {
+        return res.status(404).json({ error: "Technician profile not found." });
+      }
+      where.technicianId = profile.id;
+    }
+
+    if (
+      typeof req.query.status === "string" &&
+      req.query.status in LeaveRequestStatus
+    ) {
+      where.status = req.query.status as LeaveRequestStatus;
+    }
+
+    const [total, leaveRequests] = await Promise.all([
+      prisma.leaveRequest.count({ where }),
+      prisma.leaveRequest.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { [sortBy]: sortOrder },
+        include: {
+          technician: {
+            select: {
+              id: true,
+              employeeId: true,
+              branch: true,
+              status: true,
+              user: { select: { id: true, name: true, email: true } },
+            },
+          },
+        },
+      }),
+    ]);
+
+    return res.status(200).json({
+      ...buildPaginatedResponse(leaveRequests, total, page, limit),
+      leaveRequests,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// PATCH /api/leave-requests/:id/review
+// ----------------------------------------------------------------------------
+export async function reviewLeaveRequest(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const parsed = reviewLeaveRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.errors[0].message });
+    }
+
+    const { id } = req.params;
+    const { status, reviewNotes } = parsed.data;
+    const reviewerId = req.user!.userId;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.leaveRequest.findUnique({
+        where: { id },
+      });
+
+      if (!existing) {
+        return { errorStatus: 404, error: "Leave request not found." } as const;
+      }
+
+      if (existing.status !== LeaveRequestStatus.PENDING) {
+        return {
+          errorStatus: 409,
+          error: "Only pending leave requests can be reviewed.",
+        } as const;
+      }
+
+      const now = new Date();
+      const updatedLeave = await tx.leaveRequest.update({
+        where: { id },
+        data: {
+          status: status as LeaveRequestStatus,
+          reviewedByUserId: reviewerId,
+          reviewedAt: now,
+          reviewNotes: reviewNotes ?? null,
+        },
+      });
+
+      const startOfToday = new Date(now);
+      startOfToday.setUTCHours(0, 0, 0, 0);
+      const endOfToday = new Date(now);
+      endOfToday.setUTCHours(23, 59, 59, 999);
+
+      if (
+        status === "APPROVED" &&
+        existing.startDate <= endOfToday &&
+        existing.endDate >= startOfToday
+      ) {
+        await tx.technicianProfile.update({
+          where: { id: existing.technicianId },
+          data: { status: TechnicianStatus.ON_LEAVE },
+        });
+      }
+
+      const actor = await tx.user.findUnique({
+        where: { id: reviewerId },
+        select: { name: true },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: reviewerId,
+          actorName: actor?.name ?? req.user!.email,
+          actorRole: req.user!.role as Role,
+          category: AuditCategory.ACCOUNT,
+          action: `LEAVE_REQUEST_${status}`,
+          targetEntity: "LeaveRequest",
+          targetId: id,
+          severity: AuditSeverity.INFO,
+          details: reviewNotes
+            ? `Leave request ${status.toLowerCase()}: ${reviewNotes}`
+            : `Leave request ${status.toLowerCase()}`,
+        },
+      });
+
+      return { leaveRequest: updatedLeave } as const;
+    });
+
+    if ("error" in result) {
+      return res.status(result.errorStatus).json({ error: result.error });
+    }
+
+    return res.status(200).json({ leaveRequest: result.leaveRequest });
+  } catch (err) {
+    next(err);
+  }
+}
