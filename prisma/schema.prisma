@@ -84,6 +84,8 @@ model User {
   // If this user's role is TECHNICIAN, this relation holds their extra profile.
   // Optional ("?") because a CUSTOMER or ADMIN user will not have one.
   technicianProfile TechnicianProfile?
+  customerProfile   CustomerProfile?
+  notifications     Notification[]
 
   @@map("users")
 }
@@ -109,6 +111,9 @@ model TechnicianProfile {
 
   skills         TechnicianSkill[]
   certifications TechnicianCertification[]
+  workOrders     WorkOrder[]
+  assignmentHistory WorkOrderAssignmentHistory[]
+  completionReports WorkCompletionReport[]
 
   // Verification Passport & Credential Lifecycle (Milestone 2.1)
   verificationStatus VerificationStatus @default(PENDING_REVIEW)
@@ -208,4 +213,306 @@ model AuditLog {
   @@index([timestamp])
   @@index([targetEntity, targetId])
   @@map("audit_logs")
+}
+
+// ============================================================================
+// TRACK A — CUSTOMER, COVERAGE PLANS, ENTITLEMENTS, ASSETS & SERVICE REQUESTS
+// ============================================================================
+
+enum SubscriptionStatus {
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+enum VisitUsageReason {
+  WORK_ORDER_CONVERSION
+  WORK_ORDER_CANCELLED_REFUND
+  ADMIN_OVERRIDE
+  PERIOD_RENEWAL
+}
+
+enum AssetStatus {
+  OPERATIONAL
+  NEEDS_SERVICE
+  OUT_OF_ORDER
+  DEACTIVATED
+}
+
+enum ServiceRequestPriority {
+  URGENT
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum ServiceRequestStatus {
+  NEW
+  REVIEWING
+  CONVERTED
+  RESOLVED
+  CANCELLED
+}
+
+model CoveragePlan {
+  id                String   @id @default(cuid())
+  code              String   @unique // "PLAN_A" | "PLAN_B" | "PLAN_C" | "PLAN_D"
+  name              String
+  coverageWindow    String
+  includedVisits    Int?     // null for Plan D custom
+  arrivalSlaMinutes Int?     // null for Plan A & Plan D, 40 for Plan B, 20 for Plan C
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  subscriptions CustomerSubscription[]
+
+  @@map("coverage_plans")
+}
+
+model CustomerProfile {
+  id            String   @id @default(cuid())
+  userId        String   @unique
+  user          User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  companyName   String
+  contactPerson String
+  phone         String
+  address       String
+  hub           String   // e.g. "Dhaka", "Gazipur", "Chittagong"
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  subscriptions        CustomerSubscription[]
+  assets               CustomerAsset[]
+  serviceRequests      ServiceRequest[]
+  workOrders           WorkOrder[]
+  serviceConfirmations CustomerServiceConfirmation[]
+
+  @@map("customer_profiles")
+}
+
+model CustomerSubscription {
+  id                      String             @id @default(cuid())
+  customerId              String
+  customer                CustomerProfile    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  planId                  String
+  plan                    CoveragePlan       @relation(fields: [planId], references: [id], onDelete: Restrict)
+  status                  SubscriptionStatus @default(ACTIVE)
+  startDate               DateTime
+  renewalDate             DateTime
+  currentPeriodStart      DateTime
+  currentPeriodEnd        DateTime
+  customIncludedVisits    Int?               // for Plan D
+  customArrivalSlaMinutes Int?               // for Plan D
+  customOperatingHours    String?
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+
+  visitAllowance VisitAllowance?
+
+  @@index([customerId, status])
+  @@map("customer_subscriptions")
+}
+
+model VisitAllowance {
+  id              String               @id @default(cuid())
+  subscriptionId  String               @unique
+  subscription    CustomerSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  periodStart     DateTime
+  periodEnd       DateTime
+  includedVisits  Int
+  consumedVisits  Int                  @default(0)
+  remainingVisits Int
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  usageLedger VisitUsageLedger[]
+
+  @@map("visit_allowances")
+}
+
+model VisitUsageLedger {
+  id               String           @id @default(cuid())
+  allowanceId      String
+  allowance        VisitAllowance   @relation(fields: [allowanceId], references: [id], onDelete: Restrict)
+  serviceRequestId String?
+  serviceRequest   ServiceRequest?  @relation(fields: [serviceRequestId], references: [id], onDelete: SetNull)
+  workOrderId      String?
+  workOrder        WorkOrder?       @relation(fields: [workOrderId], references: [id], onDelete: SetNull)
+  delta            Int              // e.g. -1 deduction, +1 refund/renewal
+  reason           VisitUsageReason
+  idempotencyKey   String           @unique
+  actorId          String
+  notes            String?
+  createdAt        DateTime         @default(now())
+
+  @@index([allowanceId, createdAt])
+  @@map("visit_usage_ledger")
+}
+
+model CustomerAsset {
+  id              String          @id @default(cuid())
+  customerId      String
+  customer        CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  name            String
+  tagNumber       String          @unique
+  category        String          // one of the 7 canonical trades
+  location        String
+  installedDate   DateTime?
+  lastServiceDate DateTime?
+  status          AssetStatus     @default(OPERATIONAL)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  serviceRequests ServiceRequest[]
+
+  @@index([customerId, status])
+  @@map("customer_assets")
+}
+
+model ServiceRequest {
+  id                 String                 @id @default(cuid())
+  trackingNumber     String                 @unique // e.g. SR-1001
+  customerId         String
+  customer           CustomerProfile        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  assetId            String?
+  asset              CustomerAsset?         @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  category           String                 // 7 canonical trades
+  problemTitle       String
+  problemDescription String
+  priority           ServiceRequestPriority @default(MEDIUM)
+  status             ServiceRequestStatus   @default(NEW)
+  facilityAddress    String
+  contactPhone       String?
+  idempotencyKey     String?                @unique
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+
+  workOrder        WorkOrder?
+  visitUsageLedger VisitUsageLedger[]
+
+  @@index([customerId, status])
+  @@map("service_requests")
+}
+
+model CustomerServiceConfirmation {
+  id                String          @id @default(cuid())
+  workOrderId       String          @unique
+  workOrder         WorkOrder       @relation(fields: [workOrderId], references: [id], onDelete: Restrict)
+  customerId        String
+  customer          CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  confirmedByUserId String
+  isSatisfied       Boolean
+  rating            Int?            // 1-5
+  feedback          String?
+  confirmedAt       DateTime        @default(now())
+
+  @@map("customer_service_confirmations")
+}
+
+// ============================================================================
+// TRACK B — WORK ORDER LIFECYCLE, ASSIGNMENT HISTORY, COMPLETION & NOTIFICATIONS
+// ============================================================================
+
+enum WorkOrderStatus {
+  UNASSIGNED
+  ASSIGNED
+  TRAVELLING
+  ON_SITE
+  WORK_COMPLETED_AWAITING_CONFIRMATION
+  COMPLETED
+  CANCELLED
+}
+
+enum AssignmentAction {
+  ASSIGNED
+  REASSIGNED
+  UNASSIGNED
+}
+
+model WorkOrder {
+  id                     String                 @id @default(cuid())
+  orderNumber            String                 @unique // e.g. WO-2001
+  serviceRequestId       String                 @unique
+  serviceRequest         ServiceRequest         @relation(fields: [serviceRequestId], references: [id], onDelete: Restrict)
+  customerId             String
+  customer               CustomerProfile        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  assignedTechnicianId   String?
+  assignedTechnician     TechnicianProfile?     @relation(fields: [assignedTechnicianId], references: [id], onDelete: SetNull)
+  assignedByDispatcherId String?
+  category               String
+  priority               ServiceRequestPriority
+  status                 WorkOrderStatus        @default(UNASSIGNED)
+  planCodeSnapshot       String
+  slaStartAt             DateTime?
+  slaDeadline            DateTime?              // null for Plan A / unnegotiated Plan D
+  acknowledgedAt         DateTime?
+  travelStartedAt        DateTime?
+  arrivedAt              DateTime?
+  slaMet                 Boolean?
+  workStartedAt          DateTime?
+  completedAt            DateTime?
+  dispatcherSignedOff    Boolean                @default(false)
+  dispatcherSignedOffAt  DateTime?
+  dispatcherSignedOffBy  String?
+  cancellationReason     String?
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
+
+  assignmentHistory    WorkOrderAssignmentHistory[]
+  completionReport     WorkCompletionReport?
+  serviceConfirmation  CustomerServiceConfirmation?
+  visitUsageLedger     VisitUsageLedger[]
+
+  @@index([status, assignedTechnicianId])
+  @@index([customerId, status])
+  @@map("work_orders")
+}
+
+model WorkOrderAssignmentHistory {
+  id                     String            @id @default(cuid())
+  workOrderId            String
+  workOrder              WorkOrder         @relation(fields: [workOrderId], references: [id], onDelete: Restrict)
+  technicianId           String
+  technician             TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Restrict)
+  assignedByDispatcherId String
+  action                 AssignmentAction
+  matchScoreSnapshot     Int?
+  reason                 String?
+  createdAt              DateTime          @default(now())
+
+  @@index([workOrderId, createdAt])
+  @@map("work_order_assignment_history")
+}
+
+model WorkCompletionReport {
+  id                 String            @id @default(cuid())
+  workOrderId        String            @unique
+  workOrder          WorkOrder         @relation(fields: [workOrderId], references: [id], onDelete: Restrict)
+  technicianId       String
+  technician         TechnicianProfile @relation(fields: [technicianId], references: [id], onDelete: Restrict)
+  diagnosticFindings String
+  workPerformed      String
+  materialsUsed      Json?
+  partsReplaced      Json?
+  submittedAt        DateTime          @default(now())
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  @@map("work_completion_reports")
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String
+  link      String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, read])
+  @@map("notifications")
 }

@@ -57,6 +57,9 @@ npm run seed
 npm run dev
 ```
 
+- **Health Check:** `GET http://localhost:5000/api/health` (verifies API uptime and PostgreSQL connectivity)
+- **Interactive API Docs (Swagger UI):** `http://localhost:5000/api/docs` (raw OpenAPI 3.0.3 JSON at `/api/docs.json`)
+
 ### Seeded Demonstration Credentials
 All demo accounts use the standard password: `password123`
 

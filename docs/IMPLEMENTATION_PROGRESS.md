@@ -80,6 +80,73 @@ This document tracks all backend architectural milestones, database schema enhan
 
 ---
 
+### Stage 1 — Track A & Track B Operational Schema Expansion & Seeding ✅
+- **Date**: 04 December 2026
+- **Branch**: `pranta` (via `feat/stage1-operational-schema-and-seed`)
+- **Key Accomplishments**:
+  1. **Track A Schema Models (`prisma/schema.prisma`)**:
+     - Added `CoveragePlan`, `CustomerProfile`, `CustomerSubscription`, `VisitAllowance`, `VisitUsageLedger`, `CustomerAsset`, `ServiceRequest`, and `CustomerServiceConfirmation`.
+  2. **Track B Schema Models (`prisma/schema.prisma`)**:
+     - Added `WorkOrder`, `WorkOrderAssignmentHistory`, `WorkCompletionReport`, and `Notification`.
+  3. **Idempotent Seeding (`prisma/seed.ts`)**:
+     - Seeded all 4 `CoveragePlan` records (`PLAN_A`–`PLAN_D`), `CustomerProfile` (Pacific Fabrics EPZ), active `PLAN_B` subscription with `VisitAllowance` and `VisitUsageLedger`, 3 `CustomerAsset` records, 2 `ServiceRequest` records (`SR-1001`, `SR-1002`), and 1 `WorkOrder` (`WO-2001`).
+  4. **Governance**:
+     - Preserved all Milestone 1 models and excluded Track C models (`Invoice`, `Payment`, `LeaveRequest`, etc.) for Prity's Track C PR.
+
+---
+
+### Stage 2 — Track A: Customer Subscription, Entitlements, Assets & Service Requests ✅
+- **Date**: 04 December 2026
+- **Branch**: `pranta` (via `feat/stage2-track-a-customer-intake`)
+- **Key Accomplishments**:
+  1. **Shared Utilities & Validation**:
+     - Added 7 canonical trades constant & Zod enum (`src/constants/trades.ts`).
+     - Added reusable Zod request validation middleware (`src/middleware/validate.ts`).
+     - Added pagination & sorting helper (`src/utils/pagination.ts`).
+  2. **Customer Subscription & Assets APIs (`src/controllers/customerController.ts`, `src/routes/customerRoutes.ts`)**:
+     - `GET /api/customers/subscription` — returns active subscription, plan, `VisitAllowance`, and recent `VisitUsageLedger` (with Plan D custom fields).
+     - `GET /api/customers/assets`, `POST /api/customers/assets`, `PATCH /api/customers/assets/:id` — paginated, unique `tagNumber` (`409`), strict customer ownership (`403`).
+  3. **Service Requests, Triage & Confirmations (`src/controllers/requestController.ts`, `src/controllers/confirmationController.ts`)**:
+     - `GET /api/requests`, `POST /api/requests`, `GET /api/requests/:id`, `PATCH /api/requests/:id/status` — idempotent request creation, visit allowance check, IDOR asset check, controlled triage transitions.
+     - `POST /api/work-orders/:id/confirm` — customer satisfaction & rating confirmation with duplicate prevention (`409`).
+  4. **Testing**:
+     - Configured Vitest & Supertest (`tests/customers.test.ts`, `tests/requests.test.ts`, 7 passing tests).
+
+---
+
+### Stage 3 — Track B: Work Orders, Server-Side SLA Engine, Deterministic Matching & Socket.io ✅
+- **Date**: 04 December 2026
+- **Branch**: `pranta` (via `feat/stage3-track-b-dispatch-sla-socket`)
+- **Key Accomplishments**:
+  1. **Core Services & Real-Time Layer**:
+     - Server-side SLA engine (`src/services/slaService.ts`) computing `slaDeadline` (`PLAN_A`: `null`, `PLAN_B`: `+40m`, `PLAN_C`: `+20m`, `PLAN_D`: custom) and `evaluateArrivalSla`.
+     - Work order state machine (`src/services/workOrderStateMachine.ts`) enforcing strict lifecycle transitions and rejecting invalid jumps (`400`).
+     - Deterministic technician matching engine (`src/services/matchingService.ts`) with eligibility gates (trade, certification, leave/off-duty) and 40/35/25 weighted scoring + advisory explanation (never auto-assigns).
+     - Socket.io JWT handshake auth, server-side room authorization (`user:<userId>`, `role:dispatcher`, `role:admin`), and post-commit emitters (`src/lib/socket.ts`).
+     - Clean `onWorkOrderCompleted` hook stub (`src/services/workOrderHooks.ts`) for Track C billing integration.
+  2. **Work Orders, Dispatch & Notification APIs**:
+     - `GET /api/work-orders`, `POST /api/work-orders` (atomic `prisma.$transaction` conversion + `VisitAllowance` deduction + `VisitUsageLedger`), `PATCH /api/work-orders/:id/assign`, `PATCH /api/work-orders/:id/status`, `POST /api/work-orders/:id/completion-report`, `POST /api/work-orders/:id/sign-off`.
+     - `GET /api/dispatch/match/:workOrderId` (`DISPATCHER`, `ADMIN`).
+     - `GET /api/notifications` & `PATCH /api/notifications/:id/read` (strict `userId` ownership).
+  3. **Testing**:
+     - Added `tests/sla.test.ts`, `tests/matching.test.ts`, and `tests/workOrders.test.ts` (19 total passing tests across 5 suites).
+
+---
+
+### Stage 4 — Health Check (`/api/health`), Swagger UI (`/api/docs`) & CI Test Gate ✅
+- **Date**: 04 December 2026
+- **Branch**: `pranta` (via `feat/stage4-health-check-and-swagger`)
+- **Key Accomplishments**:
+  1. **Database-Aware Health Check (`src/controllers/healthController.ts`, `src/routes/healthRoutes.ts`)**:
+     - `GET /api/health` runs `SELECT 1` via Prisma `$queryRaw` and returns HTTP `200` (`status: "ok"`, `database: "connected"`, uptime, environment, timestamp) or HTTP `503` (`status: "degraded"`, `database: "disconnected"`).
+  2. **Interactive Swagger UI & OpenAPI 3.0.3 Spec (`src/docs/openapi.ts`, `src/app.ts`)**:
+     - Mounted interactive Swagger UI at `GET /api/docs` and raw OpenAPI JSON at `GET /api/docs.json` covering Health, Auth, Track A, and Track B endpoints with `bearerAuth`.
+  3. **Testing & CI Upgrade**:
+     - Added `tests/health.test.ts` (22 total passing tests across 6 suites).
+     - Added `npm test` step to `.github/workflows/ci.yml` before `npm run build`.
+
+---
+
 ## Release Verification Checklist
 
 - [x] Node.js 20 compatibility confirmed for all backend dependencies.

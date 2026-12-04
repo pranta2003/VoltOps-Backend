@@ -11,7 +11,17 @@
 // staff accounts to log in and test with.
 // ============================================================================
 
-import { PrismaClient, Role, TechnicianStatus } from "@prisma/client";
+import {
+  PrismaClient,
+  Role,
+  TechnicianStatus,
+  SubscriptionStatus,
+  VisitUsageReason,
+  AssetStatus,
+  ServiceRequestPriority,
+  ServiceRequestStatus,
+  WorkOrderStatus,
+} from "@prisma/client";
 import bcrypt from "bcryptjs";
 
 const prisma = new PrismaClient();
@@ -127,6 +137,230 @@ async function main() {
       },
     });
   }
+
+  // --- Track A: Coverage Plans (4 canonical plans) ---
+  const planDefs = [
+    {
+      code: "PLAN_A",
+      name: "Plan A — Standard",
+      coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
+      includedVisits: 5,
+      arrivalSlaMinutes: null,
+    },
+    {
+      code: "PLAN_B",
+      name: "Plan B — Priority",
+      coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
+      includedVisits: 10,
+      arrivalSlaMinutes: 40,
+    },
+    {
+      code: "PLAN_C",
+      name: "Plan C — Enterprise 24/7",
+      coverageWindow: "24/7",
+      includedVisits: 15,
+      arrivalSlaMinutes: 20,
+    },
+    {
+      code: "PLAN_D",
+      name: "Plan D — Custom SLA",
+      coverageWindow: "Custom",
+      includedVisits: null,
+      arrivalSlaMinutes: null,
+    },
+  ];
+
+  const plansByCode: Record<string, { id: string; code: string; includedVisits: number | null; arrivalSlaMinutes: number | null }> = {};
+  for (const p of planDefs) {
+    const plan = await prisma.coveragePlan.upsert({
+      where: { code: p.code },
+      update: {
+        name: p.name,
+        coverageWindow: p.coverageWindow,
+        includedVisits: p.includedVisits,
+        arrivalSlaMinutes: p.arrivalSlaMinutes,
+        isActive: true,
+      },
+      create: {
+        code: p.code,
+        name: p.name,
+        coverageWindow: p.coverageWindow,
+        includedVisits: p.includedVisits,
+        arrivalSlaMinutes: p.arrivalSlaMinutes,
+        isActive: true,
+      },
+    });
+    plansByCode[p.code] = plan;
+  }
+
+  // --- Track A: Customer Profile, Subscription, VisitAllowance & Ledger ---
+  const customerProfile = await prisma.customerProfile.upsert({
+    where: { userId: customer.id },
+    update: {},
+    create: {
+      userId: customer.id,
+      companyName: "Pacific Fabrics EPZ",
+      contactPerson: "Karim Customer",
+      phone: "+880-1711-000111",
+      address: "Plot 42, Dhaka EPZ, Savar, Dhaka",
+      hub: "Dhaka",
+    },
+  });
+
+  const periodStart = new Date();
+  periodStart.setDate(1);
+  periodStart.setHours(0, 0, 0, 0);
+  const periodEnd = new Date(periodStart);
+  periodEnd.setMonth(periodEnd.getMonth() + 1);
+
+  let subscription = await prisma.customerSubscription.findFirst({
+    where: { customerId: customerProfile.id, status: SubscriptionStatus.ACTIVE },
+  });
+
+  if (!subscription) {
+    subscription = await prisma.customerSubscription.create({
+      data: {
+        customerId: customerProfile.id,
+        planId: plansByCode["PLAN_B"].id,
+        status: SubscriptionStatus.ACTIVE,
+        startDate: periodStart,
+        renewalDate: periodEnd,
+        currentPeriodStart: periodStart,
+        currentPeriodEnd: periodEnd,
+      },
+    });
+  }
+
+  const allowance = await prisma.visitAllowance.upsert({
+    where: { subscriptionId: subscription.id },
+    update: {},
+    create: {
+      subscriptionId: subscription.id,
+      periodStart,
+      periodEnd,
+      includedVisits: 10,
+      consumedVisits: 1,
+      remainingVisits: 9,
+    },
+  });
+
+  // --- Track A: 3 Customer Assets using canonical trade strings ---
+  const asset1 = await prisma.customerAsset.upsert({
+    where: { tagNumber: "AST-EPZ-101" },
+    update: {},
+    create: {
+      customerId: customerProfile.id,
+      name: "Main 500kVA Cummins Generator",
+      tagNumber: "AST-EPZ-101",
+      category: "Electrical and power systems",
+      location: "Utility Building A, Savar EPZ",
+      status: AssetStatus.NEEDS_SERVICE,
+    },
+  });
+
+  const asset2 = await prisma.customerAsset.upsert({
+    where: { tagNumber: "AST-EPZ-102" },
+    update: {},
+    create: {
+      customerId: customerProfile.id,
+      name: "Chiller Plant HVAC Unit #2",
+      tagNumber: "AST-EPZ-102",
+      category: "AC, HVAC, and cooling",
+      location: "Production Floor 2, Savar EPZ",
+      status: AssetStatus.OPERATIONAL,
+    },
+  });
+
+  await prisma.customerAsset.upsert({
+    where: { tagNumber: "AST-EPZ-103" },
+    update: {},
+    create: {
+      customerId: customerProfile.id,
+      name: "Perimeter NVR & CCTV Array",
+      tagNumber: "AST-EPZ-103",
+      category: "CCTV and security",
+      location: "Main Gate Security Room, Savar EPZ",
+      status: AssetStatus.OPERATIONAL,
+    },
+  });
+
+  // --- Track A: 2 Sample Service Requests ---
+  const sr1 = await prisma.serviceRequest.upsert({
+    where: { trackingNumber: "SR-1001" },
+    update: {},
+    create: {
+      trackingNumber: "SR-1001",
+      customerId: customerProfile.id,
+      assetId: asset1.id,
+      category: "Electrical and power systems",
+      problemTitle: "Generator voltage fluctuation under load",
+      problemDescription: "500kVA generator drops voltage when knitting line 3 starts.",
+      priority: ServiceRequestPriority.HIGH,
+      status: ServiceRequestStatus.CONVERTED,
+      facilityAddress: "Plot 42, Dhaka EPZ, Savar, Dhaka",
+      contactPhone: "+880-1711-000111",
+      idempotencyKey: "seed-sr-1001",
+    },
+  });
+
+  await prisma.serviceRequest.upsert({
+    where: { trackingNumber: "SR-1002" },
+    update: {},
+    create: {
+      trackingNumber: "SR-1002",
+      customerId: customerProfile.id,
+      assetId: asset2.id,
+      category: "AC, HVAC, and cooling",
+      problemTitle: "Chiller #2 compressor unusual vibration",
+      problemDescription: "Intermittent rattling sound from compressor housing during peak afternoon load.",
+      priority: ServiceRequestPriority.MEDIUM,
+      status: ServiceRequestStatus.NEW,
+      facilityAddress: "Plot 42, Dhaka EPZ, Savar, Dhaka",
+      contactPhone: "+880-1711-000111",
+      idempotencyKey: "seed-sr-1002",
+    },
+  });
+
+  // --- Track B: 1 Sample Work Order + initial VisitUsageLedger entry ---
+  const techProfile = await prisma.technicianProfile.findUnique({
+    where: { userId: technicianUser.id },
+  });
+
+  const slaStartAt = new Date();
+  const slaDeadline = new Date(slaStartAt.getTime() + 40 * 60 * 1000);
+
+  const wo1 = await prisma.workOrder.upsert({
+    where: { orderNumber: "WO-2001" },
+    update: {},
+    create: {
+      orderNumber: "WO-2001",
+      serviceRequestId: sr1.id,
+      customerId: customerProfile.id,
+      assignedTechnicianId: techProfile?.id ?? null,
+      assignedByDispatcherId: dispatcher.id,
+      category: "Electrical and power systems",
+      priority: ServiceRequestPriority.HIGH,
+      status: WorkOrderStatus.ASSIGNED,
+      planCodeSnapshot: "PLAN_B",
+      slaStartAt,
+      slaDeadline,
+    },
+  });
+
+  await prisma.visitUsageLedger.upsert({
+    where: { idempotencyKey: "seed-ledger-wo-2001" },
+    update: {},
+    create: {
+      allowanceId: allowance.id,
+      serviceRequestId: sr1.id,
+      workOrderId: wo1.id,
+      delta: -1,
+      reason: VisitUsageReason.WORK_ORDER_CONVERSION,
+      idempotencyKey: "seed-ledger-wo-2001",
+      actorId: dispatcher.id,
+      notes: "Initial seeded work order conversion for SR-1001",
+    },
+  });
 
   console.log("Seed complete. Test accounts (all use password: password123):");
   console.log(`  Admin:      ${admin.email}`);

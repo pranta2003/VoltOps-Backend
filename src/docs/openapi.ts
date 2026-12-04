@@ -1,0 +1,463 @@
+export const openApiSpec = {
+  openapi: "3.0.3",
+  info: {
+    title: "VoltOps Backend API",
+    version: "1.0.0",
+    description:
+      "VoltOps — AI-Powered Electrical Workforce & Service Management Platform REST API",
+  },
+  servers: [
+    {
+      url: "http://localhost:5000",
+      description: "Local development server",
+    },
+  ],
+  components: {
+    securitySchemes: {
+      bearerAuth: {
+        type: "http",
+        scheme: "bearer",
+        bearerFormat: "JWT",
+      },
+    },
+    schemas: {
+      ErrorResponse: {
+        type: "object",
+        properties: {
+          error: { type: "string" },
+        },
+      },
+      HealthResponse: {
+        type: "object",
+        properties: {
+          status: { type: "string", enum: ["ok", "degraded"] },
+          database: { type: "string", enum: ["connected", "disconnected"] },
+          uptimeSeconds: { type: "integer" },
+          environment: { type: "string" },
+          timestamp: { type: "string", format: "date-time" },
+        },
+      },
+    },
+  },
+  tags: [
+    { name: "Health", description: "Service and database health checks" },
+    { name: "Auth", description: "Authentication and current user profile" },
+    {
+      name: "Customers & Requests",
+      description: "Track A — Customer subscriptions, assets, service requests, and confirmations",
+    },
+    {
+      name: "Work Orders, Dispatch & Notifications",
+      description: "Track B — Work order lifecycle, technician matching, and notifications",
+    },
+  ],
+  paths: {
+    "/api/health": {
+      get: {
+        tags: ["Health"],
+        summary: "Health check",
+        description: "Checks API uptime and PostgreSQL connectivity.",
+        responses: {
+          "200": {
+            description: "Service and database are healthy",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/HealthResponse" },
+              },
+            },
+          },
+          "503": {
+            description: "Service is degraded (database unreachable)",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/HealthResponse" },
+              },
+            },
+          },
+        },
+      },
+    },
+    "/api/auth/login": {
+      post: {
+        tags: ["Auth"],
+        summary: "Log in with email and password",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["email", "password"],
+                properties: {
+                  email: { type: "string", format: "email" },
+                  password: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "JWT token and user details" },
+          "401": { description: "Invalid credentials" },
+        },
+      },
+    },
+    "/api/auth/me": {
+      get: {
+        tags: ["Auth"],
+        summary: "Get current authenticated user",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "Authenticated user profile" },
+          "401": { description: "Unauthorized" },
+        },
+      },
+    },
+    "/api/customers/subscription": {
+      get: {
+        tags: ["Customers & Requests"],
+        summary: "Get customer subscription & SLA tier",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "Customer subscription details" },
+          "401": { description: "Unauthorized" },
+        },
+      },
+    },
+    "/api/customers/assets": {
+      get: {
+        tags: ["Customers & Requests"],
+        summary: "List customer electrical assets",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "Paginated list of customer assets" },
+        },
+      },
+      post: {
+        tags: ["Customers & Requests"],
+        summary: "Register a new customer electrical asset",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["name", "tagNumber", "category", "location"],
+                properties: {
+                  name: { type: "string" },
+                  tagNumber: { type: "string" },
+                  category: { type: "string" },
+                  location: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "201": { description: "Asset created" },
+          "400": { description: "Validation failed" },
+        },
+      },
+    },
+    "/api/customers/assets/{id}": {
+      patch: {
+        tags: ["Customers & Requests"],
+        summary: "Update a customer electrical asset",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  category: { type: "string" },
+                  location: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Asset updated" },
+          "404": { description: "Asset not found" },
+        },
+      },
+    },
+    "/api/requests": {
+      get: {
+        tags: ["Customers & Requests"],
+        summary: "List service requests",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "List of service requests" },
+        },
+      },
+      post: {
+        tags: ["Customers & Requests"],
+        summary: "Create a service request",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["title", "description", "priority", "category"],
+                properties: {
+                  title: { type: "string" },
+                  description: { type: "string" },
+                  priority: { type: "string", enum: ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+                  category: { type: "string" },
+                  assetId: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "201": { description: "Service request created with SLA deadline" },
+        },
+      },
+    },
+    "/api/requests/{id}": {
+      get: {
+        tags: ["Customers & Requests"],
+        summary: "Get a service request by ID",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Service request details" },
+          "404": { description: "Service request not found" },
+        },
+      },
+    },
+    "/api/requests/{id}/status": {
+      patch: {
+        tags: ["Customers & Requests"],
+        summary: "Update service request status",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["status"],
+                properties: {
+                  status: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Service request status updated" },
+        },
+      },
+    },
+    "/api/work-orders/{id}/confirm": {
+      post: {
+        tags: ["Customers & Requests"],
+        summary: "Customer confirms completed work order",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["rating"],
+                properties: {
+                  rating: { type: "integer", minimum: 1, maximum: 5 },
+                  feedback: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Work order confirmed by customer" },
+        },
+      },
+    },
+    "/api/work-orders": {
+      get: {
+        tags: ["Work Orders, Dispatch & Notifications"],
+        summary: "List work orders",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "List of work orders" },
+        },
+      },
+      post: {
+        tags: ["Work Orders, Dispatch & Notifications"],
+        summary: "Create a work order from a service request",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["serviceRequestId"],
+                properties: {
+                  serviceRequestId: { type: "string" },
+                  notes: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "201": { description: "Work order created" },
+        },
+      },
+    },
+    "/api/work-orders/{id}/assign": {
+      patch: {
+        tags: ["Work Orders, Dispatch & Notifications"],
+        summary: "Assign a technician to a work order",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["technicianId"],
+                properties: {
+                  technicianId: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Technician assigned" },
+        },
+      },
+    },
+    "/api/work-orders/{id}/status": {
+      patch: {
+        tags: ["Work Orders, Dispatch & Notifications"],
+        summary: "Transition work order status",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["status"],
+                properties: {
+                  status: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Work order status updated" },
+        },
+      },
+    },
+    "/api/work-orders/{id}/completion-report": {
+      post: {
+        tags: ["Work Orders, Dispatch & Notifications"],
+        summary: "Submit technician completion report",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["summary", "hoursWorked"],
+                properties: {
+                  summary: { type: "string" },
+                  hoursWorked: { type: "number" },
+                  partsUsed: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Completion report submitted" },
+        },
+      },
+    },
+    "/api/work-orders/{id}/sign-off": {
+      post: {
+        tags: ["Work Orders, Dispatch & Notifications"],
+        summary: "Dispatcher/Admin signs off on completed work order",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Work order signed off" },
+        },
+      },
+    },
+    "/api/dispatch/match/{workOrderId}": {
+      get: {
+        tags: ["Work Orders, Dispatch & Notifications"],
+        summary: "Get ranked technician match candidates for a work order",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "workOrderId", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Ranked list of matching technicians" },
+        },
+      },
+    },
+    "/api/notifications": {
+      get: {
+        tags: ["Work Orders, Dispatch & Notifications"],
+        summary: "List notifications for current user",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "List of notifications" },
+        },
+      },
+    },
+    "/api/notifications/{id}/read": {
+      patch: {
+        tags: ["Work Orders, Dispatch & Notifications"],
+        summary: "Mark a notification as read",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Notification marked as read" },
+        },
+      },
+    },
+  },
+};
