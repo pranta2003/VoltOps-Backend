@@ -1,4 +1,5 @@
 import { Router } from "express";
+import healthRoutes from "./healthRoutes";
 import authRoutes from "./authRoutes";
 import technicianRoutes from "./technicianRoutes";
 import customerRoutes from "./customerRoutes";
@@ -10,6 +11,7 @@ import notificationRoutes from "./notificationRoutes";
 const router = Router();
 
 // Every route file gets mounted here under its own path prefix.
+router.use("/health", healthRoutes);
 router.use("/auth", authRoutes);
 router.use("/technicians", technicianRoutes);
 router.use("/customers", customerRoutes);

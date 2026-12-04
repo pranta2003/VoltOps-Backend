@@ -133,6 +133,20 @@ This document tracks all backend architectural milestones, database schema enhan
 
 ---
 
+### Stage 4 — Health Check (`/api/health`), Swagger UI (`/api/docs`) & CI Test Gate ✅
+- **Date**: 04 December 2026
+- **Branch**: `pranta` (via `feat/stage4-health-check-and-swagger`)
+- **Key Accomplishments**:
+  1. **Database-Aware Health Check (`src/controllers/healthController.ts`, `src/routes/healthRoutes.ts`)**:
+     - `GET /api/health` runs `SELECT 1` via Prisma `$queryRaw` and returns HTTP `200` (`status: "ok"`, `database: "connected"`, uptime, environment, timestamp) or HTTP `503` (`status: "degraded"`, `database: "disconnected"`).
+  2. **Interactive Swagger UI & OpenAPI 3.0.3 Spec (`src/docs/openapi.ts`, `src/app.ts`)**:
+     - Mounted interactive Swagger UI at `GET /api/docs` and raw OpenAPI JSON at `GET /api/docs.json` covering Health, Auth, Track A, and Track B endpoints with `bearerAuth`.
+  3. **Testing & CI Upgrade**:
+     - Added `tests/health.test.ts` (22 total passing tests across 6 suites).
+     - Added `npm test` step to `.github/workflows/ci.yml` before `npm run build`.
+
+---
+
 ## Release Verification Checklist
 
 - [x] Node.js 20 compatibility confirmed for all backend dependencies.
