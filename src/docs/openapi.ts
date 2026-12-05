@@ -199,11 +199,18 @@ export const openApiSpec = {
                 type: "object",
                 required: ["name", "tagNumber", "category", "location"],
                 properties: {
-                  name: { type: "string" },
-                  tagNumber: { type: "string" },
-                  category: { type: "string" },
-                  location: { type: "string" },
+                  name: { type: "string", example: "Standby Generator G-02" },
+                  tagNumber: { type: "string", example: "GEN-2026-02" },
+                  category: { type: "string", example: "Electrical and power systems" },
+                  location: { type: "string", example: "Savar EPZ Block B" },
+                  installedDate: { type: "string", format: "date-time", example: "2026-01-15T09:00:00.000Z" },
                 },
+              },
+              example: {
+                name: "Standby Generator G-02",
+                tagNumber: "GEN-2026-02",
+                category: "Electrical and power systems",
+                location: "Savar EPZ Block B",
               },
             },
           },
@@ -229,10 +236,15 @@ export const openApiSpec = {
               schema: {
                 type: "object",
                 properties: {
-                  name: { type: "string" },
-                  category: { type: "string" },
-                  location: { type: "string" },
+                  name: { type: "string", example: "Standby Generator G-02" },
+                  category: { type: "string", example: "Electrical and power systems" },
+                  location: { type: "string", example: "Savar EPZ Block B" },
                 },
+              },
+              example: {
+                name: "Standby Generator G-02",
+                category: "Electrical and power systems",
+                location: "Savar EPZ Block B",
               },
             },
           },
@@ -262,14 +274,39 @@ export const openApiSpec = {
             "application/json": {
               schema: {
                 type: "object",
-                required: ["title", "description", "priority", "category"],
+                required: ["category", "problemTitle", "problemDescription", "facilityAddress"],
                 properties: {
-                  title: { type: "string" },
-                  description: { type: "string" },
-                  priority: { type: "string", enum: ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
-                  category: { type: "string" },
-                  assetId: { type: "string" },
+                  category: { type: "string", example: "Electrical and power systems" },
+                  problemTitle: { type: "string", minLength: 3, maxLength: 160, example: "Main Switchgear Voltage Fluctuation" },
+                  problemDescription: {
+                    type: "string",
+                    minLength: 5,
+                    maxLength: 2000,
+                    example: "Voltage fluctuations detected on Main LT Panel feeder 2 during peak load.",
+                  },
+                  priority: {
+                    type: "string",
+                    enum: ["URGENT", "HIGH", "MEDIUM", "LOW"],
+                    default: "HIGH",
+                    example: "HIGH",
+                  },
+                  facilityAddress: {
+                    type: "string",
+                    minLength: 3,
+                    maxLength: 300,
+                    example: "Plot 14-18, Sector 3, Savar DEPZ, Dhaka",
+                  },
+                  contactPhone: { type: "string", example: "+880 1711-234567" },
+                  assetId: { type: "string", description: "Optional CUID of an existing customer asset" },
                 },
+              },
+              example: {
+                category: "Electrical and power systems",
+                problemTitle: "Main Switchgear Voltage Fluctuation",
+                problemDescription: "Voltage fluctuations detected on Main LT Panel feeder 2 during peak load.",
+                priority: "HIGH",
+                facilityAddress: "Plot 14-18, Sector 3, Savar DEPZ, Dhaka",
+                contactPhone: "+880 1711-234567",
               },
             },
           },
@@ -309,8 +346,15 @@ export const openApiSpec = {
                 type: "object",
                 required: ["status"],
                 properties: {
-                  status: { type: "string" },
+                  status: {
+                    type: "string",
+                    enum: ["REVIEWING", "CANCELLED"],
+                    example: "REVIEWING",
+                  },
                 },
+              },
+              example: {
+                status: "REVIEWING",
               },
             },
           },
@@ -334,11 +378,17 @@ export const openApiSpec = {
             "application/json": {
               schema: {
                 type: "object",
-                required: ["rating"],
+                required: ["isSatisfied"],
                 properties: {
-                  rating: { type: "integer", minimum: 1, maximum: 5 },
-                  feedback: { type: "string" },
+                  isSatisfied: { type: "boolean", example: true },
+                  rating: { type: "integer", minimum: 1, maximum: 5, example: 5 },
+                  feedback: { type: "string", maxLength: 1000, example: "Generator restored within SLA." },
                 },
+              },
+              example: {
+                isSatisfied: true,
+                rating: 5,
+                feedback: "Generator restored within SLA.",
               },
             },
           },
@@ -369,9 +419,11 @@ export const openApiSpec = {
                 type: "object",
                 required: ["serviceRequestId"],
                 properties: {
-                  serviceRequestId: { type: "string" },
-                  notes: { type: "string" },
+                  serviceRequestId: { type: "string", example: "sr-example-id" },
                 },
+              },
+              example: {
+                serviceRequestId: "sr-example-id",
               },
             },
           },
@@ -397,8 +449,15 @@ export const openApiSpec = {
                 type: "object",
                 required: ["technicianId"],
                 properties: {
-                  technicianId: { type: "string" },
+                  technicianId: { type: "string", example: "tech-01" },
+                  matchScoreSnapshot: { type: "integer", minimum: 0, maximum: 100, example: 92 },
+                  reason: { type: "string", maxLength: 500, example: "Nearest certified electrical specialist" },
                 },
+              },
+              example: {
+                technicianId: "tech-01",
+                matchScoreSnapshot: 92,
+                reason: "Nearest certified electrical specialist",
               },
             },
           },
@@ -424,8 +483,23 @@ export const openApiSpec = {
                 type: "object",
                 required: ["status"],
                 properties: {
-                  status: { type: "string" },
+                  status: {
+                    type: "string",
+                    enum: [
+                      "ASSIGNED",
+                      "TRAVELLING",
+                      "ON_SITE",
+                      "WORK_COMPLETED_AWAITING_CONFIRMATION",
+                      "COMPLETED",
+                      "CANCELLED",
+                    ],
+                    example: "TRAVELLING",
+                  },
+                  cancellationReason: { type: "string", maxLength: 500 },
                 },
+              },
+              example: {
+                status: "TRAVELLING",
               },
             },
           },
@@ -449,12 +523,31 @@ export const openApiSpec = {
             "application/json": {
               schema: {
                 type: "object",
-                required: ["summary", "hoursWorked"],
+                required: ["diagnosticFindings", "workPerformed"],
                 properties: {
-                  summary: { type: "string" },
-                  hoursWorked: { type: "number" },
-                  partsUsed: { type: "string" },
+                  diagnosticFindings: {
+                    type: "string",
+                    minLength: 3,
+                    maxLength: 2000,
+                    example: "Loose busbar lug on Phase B feeder breaker.",
+                  },
+                  workPerformed: {
+                    type: "string",
+                    minLength: 3,
+                    maxLength: 2000,
+                    example: "Tightened busbar connections, torqued lugs, and verified thermal profile.",
+                  },
+                  partsReplaced: {
+                    type: "array",
+                    items: { type: "string" },
+                    example: ["100A MCCB Lug Kit"],
+                  },
                 },
+              },
+              example: {
+                diagnosticFindings: "Loose busbar lug on Phase B feeder breaker.",
+                workPerformed: "Tightened busbar connections, torqued lugs, and verified thermal profile.",
+                partsReplaced: ["100A MCCB Lug Kit"],
               },
             },
           },
@@ -546,21 +639,32 @@ export const openApiSpec = {
                 type: "object",
                 required: ["workOrderId", "items"],
                 properties: {
-                  workOrderId: { type: "string" },
-                  status: { type: "string", enum: ["DRAFT", "ISSUED"] },
+                  workOrderId: { type: "string", example: "wo-example-id" },
+                  status: { type: "string", enum: ["DRAFT", "ISSUED"], example: "ISSUED" },
                   items: {
                     type: "array",
                     items: {
                       type: "object",
                       required: ["description", "quantity", "unitPrice"],
                       properties: {
-                        description: { type: "string" },
-                        quantity: { type: "integer" },
-                        unitPrice: { type: "string", example: "1500.00" },
+                        description: { type: "string", example: "Emergency Switchgear Inspection & Repair" },
+                        quantity: { type: "integer", example: 1 },
+                        unitPrice: { type: "string", example: "3500.00" },
                       },
                     },
                   },
                 },
+              },
+              example: {
+                workOrderId: "wo-example-id",
+                status: "ISSUED",
+                items: [
+                  {
+                    description: "Emergency Switchgear Inspection & Repair",
+                    quantity: 1,
+                    unitPrice: "3500.00",
+                  },
+                ],
               },
             },
           },
@@ -594,6 +698,40 @@ export const openApiSpec = {
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["items"],
+                properties: {
+                  items: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      required: ["description", "quantity", "unitPrice"],
+                      properties: {
+                        description: { type: "string", example: "Replacement 100A MCCB Breaker" },
+                        quantity: { type: "integer", example: 1 },
+                        unitPrice: { type: "string", example: "4200.00" },
+                      },
+                    },
+                  },
+                },
+              },
+              example: {
+                items: [
+                  {
+                    description: "Replacement 100A MCCB Breaker",
+                    quantity: 1,
+                    unitPrice: "4200.00",
+                  },
+                ],
+              },
+            },
+          },
+        },
         responses: {
           "200": { description: "Draft invoice items updated" },
           "409": { description: "Invoice is immutable once issued" },
@@ -613,10 +751,15 @@ export const openApiSpec = {
                 type: "object",
                 required: ["invoiceId", "provider", "idempotencyKey"],
                 properties: {
-                  invoiceId: { type: "string" },
-                  provider: { type: "string", enum: ["SSLCOMMERZ", "STRIPE", "MANUAL"] },
-                  idempotencyKey: { type: "string" },
+                  invoiceId: { type: "string", example: "inv-example-id" },
+                  provider: { type: "string", enum: ["SSLCOMMERZ", "STRIPE", "MANUAL"], example: "SSLCOMMERZ" },
+                  idempotencyKey: { type: "string", example: "pay-2026-0001" },
                 },
+              },
+              example: {
+                invoiceId: "inv-example-id",
+                provider: "SSLCOMMERZ",
+                idempotencyKey: "pay-2026-0001",
               },
             },
           },
@@ -662,8 +805,12 @@ export const openApiSpec = {
                 required: ["reason"],
                 properties: {
                   amount: { type: "string", example: "500.00" },
-                  reason: { type: "string" },
+                  reason: { type: "string", example: "Duplicate billing adjustment" },
                 },
+              },
+              example: {
+                amount: "500.00",
+                reason: "Duplicate billing adjustment",
               },
             },
           },
@@ -755,6 +902,27 @@ export const openApiSpec = {
         tags: ["Technicians & Leave"],
         summary: "Toggle technician duty status (AVAILABLE | BUSY | OFF_DUTY)",
         security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["status"],
+                properties: {
+                  status: {
+                    type: "string",
+                    enum: ["AVAILABLE", "BUSY", "OFF_DUTY"],
+                    example: "AVAILABLE",
+                  },
+                },
+              },
+              example: {
+                status: "AVAILABLE",
+              },
+            },
+          },
+        },
         responses: {
           "200": { description: "Updated technician status" },
           "409": { description: "Blocked by active approved leave" },
@@ -766,6 +934,27 @@ export const openApiSpec = {
         tags: ["Technicians & Leave"],
         summary: "Submit a leave request (TECHNICIAN)",
         security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["startDate", "endDate", "reason"],
+                properties: {
+                  startDate: { type: "string", format: "date-time", example: "2026-12-20T09:00:00.000Z" },
+                  endDate: { type: "string", format: "date-time", example: "2026-12-22T17:00:00.000Z" },
+                  reason: { type: "string", minLength: 3, maxLength: 1000, example: "Scheduled annual family leave" },
+                },
+              },
+              example: {
+                startDate: "2026-12-20T09:00:00.000Z",
+                endDate: "2026-12-22T17:00:00.000Z",
+                reason: "Scheduled annual family leave",
+              },
+            },
+          },
+        },
         responses: {
           "201": { description: "Leave request created" },
           "409": { description: "Overlapping pending/approved leave exists" },
@@ -786,6 +975,25 @@ export const openApiSpec = {
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["status"],
+                properties: {
+                  status: { type: "string", enum: ["APPROVED", "REJECTED"], example: "APPROVED" },
+                  reviewNotes: { type: "string", maxLength: 1000, example: "Backup technician assigned." },
+                },
+              },
+              example: {
+                status: "APPROVED",
+                reviewNotes: "Backup technician assigned.",
+              },
+            },
+          },
+        },
         responses: { "200": { description: "Leave request reviewed and AuditLog recorded" } },
       },
     },
@@ -805,6 +1013,27 @@ export const openApiSpec = {
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  role: {
+                    type: "string",
+                    enum: ["CUSTOMER", "DISPATCHER", "TECHNICIAN", "ADMIN"],
+                    example: "TECHNICIAN",
+                  },
+                  isActive: { type: "boolean", example: true },
+                },
+              },
+              example: {
+                isActive: true,
+              },
+            },
+          },
+        },
         responses: {
           "200": { description: "User updated and AuditLog recorded" },
           "400": { description: "Self-demotion or self-deactivation blocked" },
@@ -827,6 +1056,25 @@ export const openApiSpec = {
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["status"],
+                properties: {
+                  status: { type: "string", enum: ["VERIFIED", "REJECTED"], example: "VERIFIED" },
+                  notes: { type: "string", maxLength: 1000, example: "ABC license and safety certs verified." },
+                },
+              },
+              example: {
+                status: "VERIFIED",
+                notes: "ABC license and safety certs verified.",
+              },
+            },
+          },
+        },
         responses: { "200": { description: "Verification updated and AuditLog recorded" } },
       },
     },
