@@ -152,6 +152,118 @@ export function createApp() {
         });
         observer.observe(document.body, { childList: true, subtree: true });
       }
+
+      var DEMO_ROLES = [
+        { key: "CUSTOMER", label: "Customer", email: "customer@voltops.test", password: "password123" },
+        { key: "DISPATCHER", label: "Dispatcher", email: "dispatcher@voltops.test", password: "password123" },
+        { key: "TECHNICIAN", label: "Technician", email: "technician@voltops.test", password: "password123" },
+        { key: "ADMIN", label: "Admin", email: "admin@voltops.test", password: "password123" },
+      ];
+
+      function mountRoleSwitcher() {
+        if (!document.body || document.getElementById("voltops-swagger-role-bar")) return;
+
+        var bar = document.createElement("div");
+        bar.id = "voltops-swagger-role-bar";
+        bar.style.cssText =
+          "position:fixed;top:10px;right:14px;z-index:9999;display:flex;align-items:center;gap:6px;" +
+          "padding:6px 10px;border-radius:10px;background:#0f172a;color:#f8fafc;" +
+          "border:1px solid rgba(16,185,129,0.4);box-shadow:0 8px 24px rgba(0,0,0,0.28);" +
+          "font-family:system-ui,-apple-system,sans-serif;font-size:12px;";
+
+        var title = document.createElement("span");
+        title.textContent = "Demo Role:";
+        title.style.cssText = "font-weight:700;color:#94a3b8;margin-right:2px;font-size:11px;";
+        bar.appendChild(title);
+
+        var statusBadge = document.createElement("span");
+        statusBadge.id = "voltops-swagger-role-status";
+        statusBadge.style.cssText = "font-size:11px;color:#34d399;margin-left:4px;font-weight:600;";
+
+        var buttons = {};
+        function setActiveButton(activeKey) {
+          Object.keys(buttons).forEach(function (k) {
+            var btn = buttons[k];
+            if (k === activeKey) {
+              btn.style.background = "#10b981";
+              btn.style.color = "#052e16";
+              btn.style.borderColor = "#10b981";
+            } else {
+              btn.style.background = "#1e293b";
+              btn.style.color = "#e2e8f0";
+              btn.style.borderColor = "#334155";
+            }
+          });
+        }
+
+        DEMO_ROLES.forEach(function (role) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = role.label;
+          btn.title = role.email;
+          btn.style.cssText =
+            "cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid #334155;" +
+            "background:#1e293b;color:#e2e8f0;font-weight:600;font-size:11px;transition:all 0.15s;";
+          btn.addEventListener("click", function () {
+            statusBadge.textContent = "Signing in...";
+            window
+              .fetch("/api/auth/login", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ email: role.email, password: role.password }),
+              })
+              .then(function (res) {
+                return res.json().then(function (data) {
+                  return { ok: res.ok, data: data };
+                });
+              })
+              .then(function (result) {
+                var token = (result.data && result.data.token) || (result.data && result.data.data && result.data.data.token);
+                if (!result.ok || !token) {
+                  statusBadge.textContent = "Login failed";
+                  return;
+                }
+                if (window.ui && typeof window.ui.preauthorizeApiKey === "function") {
+                  window.ui.preauthorizeApiKey("bearerAuth", token);
+                }
+                try {
+                  localStorage.setItem("voltOpsSwaggerRole", role.key);
+                } catch (e) {}
+                setActiveButton(role.key);
+                statusBadge.textContent = role.label + " ✓";
+
+                var authHeaders = { Authorization: "Bearer " + token };
+                Promise.all([
+                  window.fetch("/api/work-orders", { headers: authHeaders }).catch(function () {}),
+                  window.fetch("/api/requests", { headers: authHeaders }).catch(function () {}),
+                ]).then(function () {
+                  setTimeout(autoFillPathIds, 150);
+                });
+              })
+              .catch(function () {
+                statusBadge.textContent = "Error";
+              });
+          });
+          buttons[role.key] = btn;
+          bar.appendChild(btn);
+        });
+
+        bar.appendChild(statusBadge);
+        document.body.appendChild(bar);
+
+        try {
+          var savedRole = localStorage.getItem("voltOpsSwaggerRole");
+          if (savedRole && buttons[savedRole]) {
+            setActiveButton(savedRole);
+          }
+        } catch (e) {}
+      }
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", mountRoleSwitcher);
+      } else {
+        mountRoleSwitcher();
+      }
     })();
   `;
   app.get("/api/docs/auto-auth.js", (_req, res) => {
