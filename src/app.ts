@@ -47,26 +47,111 @@ export function createApp() {
         return;
       }
       window.__voltOpsSwaggerFetchWrapped = true;
+
+      function extractId(body, nestedKeys) {
+        if (!body) return null;
+        if (Array.isArray(body) && body[0] && body[0].id) return String(body[0].id);
+        if (typeof body !== "object") return null;
+        if (body.id) return String(body.id);
+        for (var i = 0; i < nestedKeys.length; i++) {
+          var val = body[nestedKeys[i]];
+          if (Array.isArray(val) && val[0] && val[0].id) return String(val[0].id);
+          if (val && typeof val === "object" && val.id) return String(val.id);
+        }
+        return null;
+      }
+
+      function saveLastId(url, body) {
+        try {
+          if (url.indexOf("/api/customers/assets") !== -1) {
+            var assetId = extractId(body, ["asset", "assets", "data"]);
+            if (assetId) localStorage.setItem("lastAssetId", assetId);
+          } else if (url.indexOf("/api/requests") !== -1 || url.indexOf("/api/dispatcher/requests") !== -1) {
+            var reqId = extractId(body, ["serviceRequest", "request", "requests", "data"]);
+            if (reqId) localStorage.setItem("lastRequestId", reqId);
+          } else if (url.indexOf("/api/work-orders") !== -1 || url.indexOf("/api/dispatcher/work-orders") !== -1) {
+            var woId = extractId(body, ["workOrder", "workOrders", "data"]);
+            if (woId) localStorage.setItem("lastWorkOrderId", woId);
+          } else if (url.indexOf("/api/invoices") !== -1) {
+            var invId = extractId(body, ["invoice", "invoices", "data"]);
+            if (invId) localStorage.setItem("lastInvoiceId", invId);
+          }
+        } catch (e) {}
+      }
+
       var originalFetch = window.fetch.bind(window);
       window.fetch = function (input, init) {
         var url = typeof input === "string" ? input : (input && input.url) || "";
         var method = ((init && init.method) || (typeof input === "object" && input && input.method) || "GET").toUpperCase();
         return originalFetch(input, init).then(function (response) {
-          if (method === "POST" && url.indexOf("/api/auth/login") !== -1 && response && response.status === 200) {
+          if (response && response.ok && url.indexOf("/api/") !== -1) {
             response
               .clone()
               .json()
               .then(function (body) {
-                var token = (body && body.token) || (body && body.data && body.data.token);
-                if (token && window.ui && typeof window.ui.preauthorizeApiKey === "function") {
-                  window.ui.preauthorizeApiKey("bearerAuth", token);
+                if (method === "POST" && url.indexOf("/api/auth/login") !== -1) {
+                  var token = (body && body.token) || (body && body.data && body.data.token);
+                  if (token && window.ui && typeof window.ui.preauthorizeApiKey === "function") {
+                    window.ui.preauthorizeApiKey("bearerAuth", token);
+                  }
                 }
+                saveLastId(url, body);
               })
               .catch(function () {});
           }
           return response;
         });
       };
+
+      function setReactInputValue(el, value) {
+        var descriptor = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+        if (descriptor && descriptor.set) {
+          descriptor.set.call(el, value);
+        } else {
+          el.value = value;
+        }
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+
+      function autoFillPathIds() {
+        try {
+          var opblocks = document.querySelectorAll(".opblock");
+          opblocks.forEach(function (op) {
+            var pathEl = op.querySelector(".opblock-summary-path");
+            if (!pathEl) return;
+            var pathText = pathEl.textContent || "";
+            var storageKey = null;
+            if (pathText.indexOf("/api/customers/assets/{id}") !== -1) {
+              storageKey = "lastAssetId";
+            } else if (pathText.indexOf("/api/requests/{id}") !== -1) {
+              storageKey = "lastRequestId";
+            } else if (pathText.indexOf("/api/work-orders/{id}") !== -1 || pathText.indexOf("/api/dispatch/match/{workOrderId}") !== -1) {
+              storageKey = "lastWorkOrderId";
+            } else if (pathText.indexOf("/api/invoices/{id}") !== -1) {
+              storageKey = "lastInvoiceId";
+            }
+            if (!storageKey) return;
+            var savedId = localStorage.getItem(storageKey);
+            if (!savedId) return;
+
+            var inputs = op.querySelectorAll('tr[data-param-name="id"] input, tr[data-param-name="workOrderId"] input');
+            inputs.forEach(function (inp) {
+              if (!inp.value && !inp.dataset.voltOpsFilled) {
+                inp.dataset.voltOpsFilled = "1";
+                setReactInputValue(inp, savedId);
+              }
+            });
+          });
+        } catch (e) {}
+      }
+
+      if (typeof MutationObserver === "function" && document.body) {
+        var observer = new MutationObserver(function () {
+          autoFillPathIds();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      }
     })();
   `;
   app.get("/api/docs/auto-auth.js", (_req, res) => {
