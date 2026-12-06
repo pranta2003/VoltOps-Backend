@@ -178,6 +178,7 @@ describe("Track B — Work Orders, State Machine & Sign-Off API", () => {
     mockPrisma.workOrder.findUnique.mockResolvedValue({
       id: "wo-1",
       orderNumber: "WO-2001",
+      serviceRequestId: "sr-1",
       status: "WORK_COMPLETED_AWAITING_CONFIRMATION",
       completionReport: { id: "cr-1" },
       customer: { userId: "user-cust-1" },
@@ -188,6 +189,10 @@ describe("Track B — Work Orders, State Machine & Sign-Off API", () => {
       status: "COMPLETED",
       dispatcherSignedOff: true,
     });
+    mockPrisma.serviceRequest.update.mockResolvedValue({
+      id: "sr-1",
+      status: "RESOLVED",
+    });
     mockPrisma.notification.create.mockResolvedValue({ id: "notif-1" });
 
     const res = await request(app)
@@ -197,6 +202,43 @@ describe("Track B — Work Orders, State Machine & Sign-Off API", () => {
     expect(res.status).toBe(200);
     expect(res.body.workOrder.status).toBe("COMPLETED");
     expect(res.body.workOrder.dispatcherSignedOff).toBe(true);
+    expect(mockPrisma.serviceRequest.update).toHaveBeenCalledWith({
+      where: { id: "sr-1" },
+      data: { status: "RESOLVED" },
+    });
     expect(mockPrisma.notification.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("syncs linked ServiceRequest status when WorkOrder is cancelled (200)", async () => {
+    mockPrisma.workOrder.findUnique.mockResolvedValue({
+      id: "wo-1",
+      orderNumber: "WO-2001",
+      serviceRequestId: "sr-1",
+      status: "ASSIGNED",
+      assignedTechnicianId: "tech-1",
+      slaDeadline: null,
+      customer: { userId: "user-cust-1" },
+    });
+    mockPrisma.workOrder.update.mockResolvedValue({
+      id: "wo-1",
+      orderNumber: "WO-2001",
+      status: "CANCELLED",
+      slaMet: null,
+    });
+    mockPrisma.serviceRequest.update.mockResolvedValue({
+      id: "sr-1",
+      status: "CANCELLED",
+    });
+
+    const res = await request(app)
+      .patch("/api/work-orders/wo-1/status")
+      .set("Authorization", `Bearer ${dispatcherToken}`)
+      .send({ status: "CANCELLED", cancellationReason: "Customer rescheduled" });
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.serviceRequest.update).toHaveBeenCalledWith({
+      where: { id: "sr-1" },
+      data: { status: "CANCELLED" },
+    });
   });
 });

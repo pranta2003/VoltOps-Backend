@@ -15,7 +15,9 @@ const mockPrisma = vi.hoisted(() => {
     },
     serviceRequest: {
       findFirst: vi.fn(),
+      findMany: vi.fn(),
       findUnique: vi.fn(),
+      count: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
     },
@@ -137,5 +139,88 @@ describe("Track A — Service Requests & Triage API", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error).toContain("Invalid triage transition");
+  });
+
+  it("includes linked workOrder technician and completionReport on GET /api/requests/:id (200)", async () => {
+    mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+    mockPrisma.serviceRequest.findUnique.mockResolvedValue({
+      id: "sr-1",
+      trackingNumber: "SR-1001",
+      customerId: "cust-prof-1",
+      status: "RESOLVED",
+      workOrder: {
+        id: "wo-1",
+        orderNumber: "WO-2001",
+        status: "COMPLETED",
+        completedAt: "2026-12-06T10:00:00.000Z",
+        assignedTechnician: {
+          id: "tech-1",
+          department: "Electrical and power systems",
+          designation: "Senior Technician",
+          user: { id: "u-tech-1", name: "Kamrul Hasan" },
+        },
+        completionReport: {
+          id: "cr-1",
+          diagnosticFindings: "Faulty AVR",
+          workPerformed: "Replaced AVR and tested under load.",
+          submittedAt: "2026-12-06T09:55:00.000Z",
+        },
+      },
+    });
+
+    const res = await request(app)
+      .get("/api/requests/sr-1")
+      .set("Authorization", `Bearer ${customerToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.serviceRequest.workOrder.assignedTechnician.user.name).toBe("Kamrul Hasan");
+    expect(res.body.serviceRequest.workOrder.completionReport.workPerformed).toBe(
+      "Replaced AVR and tested under load."
+    );
+    expect(res.body.serviceRequest.workOrder.resolutionSummary).toBe(
+      "Replaced AVR and tested under load."
+    );
+  });
+
+  it("includes linked workOrder details on GET /api/requests (200)", async () => {
+    mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+    mockPrisma.serviceRequest.findMany.mockResolvedValue([
+      {
+        id: "sr-1",
+        trackingNumber: "SR-1001",
+        customerId: "cust-prof-1",
+        status: "RESOLVED",
+        workOrder: {
+          id: "wo-1",
+          orderNumber: "WO-2001",
+          status: "COMPLETED",
+          completedAt: "2026-12-06T10:00:00.000Z",
+          assignedTechnician: {
+            id: "tech-1",
+            department: "Electrical and power systems",
+            designation: "Senior Technician",
+            user: { id: "u-tech-1", name: "Kamrul Hasan" },
+          },
+          completionReport: {
+            id: "cr-1",
+            diagnosticFindings: "Faulty AVR",
+            workPerformed: "Replaced AVR and tested under load.",
+            submittedAt: "2026-12-06T09:55:00.000Z",
+          },
+        },
+      },
+    ]);
+    mockPrisma.serviceRequest.count.mockResolvedValue(1);
+
+    const res = await request(app)
+      .get("/api/requests")
+      .set("Authorization", `Bearer ${customerToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toHaveLength(1);
+    expect(res.body.data[0].workOrder.assignedTechnician.user.name).toBe("Kamrul Hasan");
+    expect(res.body.data[0].workOrder.resolutionSummary).toBe(
+      "Replaced AVR and tested under load."
+    );
   });
 });
