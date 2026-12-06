@@ -79,6 +79,8 @@ async function main() {
 
   // --- Skills & certifications master lists (electrical service domain) ---
   const skillNames = [
+    "Electrical and power systems",
+    "Electrical",
     "Generator Maintenance",
     "Electrical Troubleshooting",
     "Industrial Wiring",
@@ -127,9 +129,11 @@ async function main() {
       },
     });
 
-    await prisma.technicianSkill.create({
-      data: { technicianProfileId: profile.id, skillId: skills[0].id },
-    });
+    for (const skill of skills.slice(0, 3)) {
+      await prisma.technicianSkill.create({
+        data: { technicianProfileId: profile.id, skillId: skill.id },
+      });
+    }
 
     const oneYearFromNow = new Date();
     oneYearFromNow.setFullYear(oneYearFromNow.getFullYear() + 1);

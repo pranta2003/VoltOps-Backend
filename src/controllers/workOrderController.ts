@@ -84,11 +84,22 @@ export async function listWorkOrders(
               id: true,
               trackingNumber: true,
               problemTitle: true,
+              problemDescription: true,
+              category: true,
+              priority: true,
               facilityAddress: true,
+              contactPhone: true,
             },
           },
           customer: {
-            select: { id: true, companyName: true, hub: true },
+            select: {
+              id: true,
+              companyName: true,
+              contactPerson: true,
+              phone: true,
+              address: true,
+              hub: true,
+            },
           },
           assignedTechnician: {
             select: {
