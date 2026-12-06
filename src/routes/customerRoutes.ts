@@ -4,6 +4,8 @@ import { authorize } from "../middleware/authorize";
 import { validate } from "../middleware/validate";
 import {
   getCustomerSubscription,
+  activateCustomerSubscription,
+  activateSubscriptionSchema,
   getCustomerAssets,
   createCustomerAsset,
   updateCustomerAsset,
@@ -18,6 +20,14 @@ router.get(
   requireAuth,
   authorize("CUSTOMER", "ADMIN", "DISPATCHER"),
   getCustomerSubscription
+);
+
+router.post(
+  "/subscription/activate",
+  requireAuth,
+  authorize("CUSTOMER"),
+  validate({ body: activateSubscriptionSchema }),
+  activateCustomerSubscription
 );
 
 router.get(
