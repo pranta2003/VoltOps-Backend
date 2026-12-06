@@ -11,6 +11,56 @@ import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 
 const prisma = new PrismaClient();
 
+const WORK_ORDER_SELECT = {
+  id: true,
+  orderNumber: true,
+  status: true,
+  planCodeSnapshot: true,
+  slaDeadline: true,
+  assignedTechnicianId: true,
+  completedAt: true,
+  dispatcherSignedOff: true,
+  dispatcherSignedOffAt: true,
+  assignedTechnician: {
+    select: {
+      id: true,
+      employeeId: true,
+      branch: true,
+      department: true,
+      designation: true,
+      user: {
+        select: {
+          id: true,
+          name: true,
+        },
+      },
+    },
+  },
+  completionReport: {
+    select: {
+      id: true,
+      diagnosticFindings: true,
+      workPerformed: true,
+      materialsUsed: true,
+      partsReplaced: true,
+      submittedAt: true,
+    },
+  },
+} as const;
+
+function attachResolutionSummary<
+  T extends { workOrder?: { completionReport?: { workPerformed: string } | null } | null }
+>(sr: T): T {
+  if (!sr.workOrder) return sr;
+  return {
+    ...sr,
+    workOrder: {
+      ...sr.workOrder,
+      resolutionSummary: sr.workOrder.completionReport?.workPerformed ?? null,
+    },
+  };
+}
+
 export const createServiceRequestSchema = z.object({
   category: canonicalTradeSchema,
   problemTitle: z.string().min(3).max(160),
@@ -228,13 +278,15 @@ export async function listServiceRequests(
         orderBy: { [sortBy]: sortOrder },
         include: {
           asset: { select: { id: true, name: true, tagNumber: true } },
-          workOrder: { select: { id: true, orderNumber: true, status: true } },
+          workOrder: { select: WORK_ORDER_SELECT },
         },
       }),
       prisma.serviceRequest.count({ where }),
     ]);
 
-    return res.json(buildPaginatedResponse(requests, total, page, limit));
+    return res.json(
+      buildPaginatedResponse(requests.map(attachResolutionSummary), total, page, limit)
+    );
   } catch (err) {
     next(err);
   }
@@ -255,14 +307,7 @@ export async function getServiceRequestById(
       include: {
         asset: true,
         workOrder: {
-          select: {
-            id: true,
-            orderNumber: true,
-            status: true,
-            planCodeSnapshot: true,
-            slaDeadline: true,
-            assignedTechnicianId: true,
-          },
+          select: WORK_ORDER_SELECT,
         },
       },
     });
@@ -283,7 +328,7 @@ export async function getServiceRequestById(
       }
     }
 
-    return res.json({ serviceRequest });
+    return res.json({ serviceRequest: attachResolutionSummary(serviceRequest) });
   } catch (err) {
     next(err);
   }
