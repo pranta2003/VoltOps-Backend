@@ -178,6 +178,40 @@ export const openApiSpec = {
         },
       },
     },
+    "/api/customers/subscription/activate": {
+      post: {
+        tags: ["Customers & Requests"],
+        summary: "[CUSTOMER] Activate or upgrade customer subscription",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["plan"],
+                properties: {
+                  plan: {
+                    type: "string",
+                    example: "8hr",
+                    description: "Plan tier key (8hr, 12hr, 24hr, standard, priority, enterprise, custom)",
+                  },
+                  billingCycle: { type: "string", example: "monthly" },
+                  transactionId: { type: "string", example: "TXN-12345" },
+                  facilityName: { type: "string", example: "Acme Factory" },
+                  address: { type: "string", example: "123 Industrial Rd, Dhaka" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Activated subscription details" },
+          "400": { description: "Unsupported plan or invalid input" },
+          "401": { description: "Unauthorized" },
+        },
+      },
+    },
     "/api/customers/assets": {
       get: {
         tags: ["Customers & Requests"],
