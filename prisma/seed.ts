@@ -460,6 +460,38 @@ async function main() {
     }
   }
 
+  // --- Ensure at least one DRAFT invoice exists for Swagger / Billing testing ---
+  const existingInvoiceCount = await prisma.invoice.count();
+  if (existingInvoiceCount === 0) {
+    const sampleWorkOrder = await prisma.workOrder.findFirst({
+      select: { id: true, serviceRequest: { select: { customerId: true } } },
+    });
+    if (sampleWorkOrder) {
+      await prisma.invoice.create({
+        data: {
+          invoiceNumber: "INV-2026-0001",
+          workOrderId: sampleWorkOrder.id,
+          customerId: sampleWorkOrder.serviceRequest.customerId,
+          status: "DRAFT",
+          subtotal: 5000,
+          vatRate: 0.05,
+          vatAmount: 250,
+          totalAmount: 5250,
+          items: {
+            create: [
+              {
+                description: "Commercial Switchgear Inspection & Testing",
+                quantity: 1,
+                unitPrice: 5000,
+                lineTotal: 5000,
+              },
+            ],
+          },
+        },
+      });
+    }
+  }
+
   console.log("Seed complete. Test accounts (all use password: password123):");
   console.log(`  Admin:      ${admin.email}`);
   console.log(`  Dispatcher: ${dispatcher.email}`);
