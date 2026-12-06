@@ -34,6 +34,7 @@ export interface RankedTechnicianCandidate {
   technicianId: string;
   userId: string;
   name: string;
+  fullName: string;
   employeeId: string;
   branch: string;
   status: TechnicianStatus;
@@ -41,6 +42,10 @@ export interface RankedTechnicianCandidate {
   skills: string[];
   trade: string;
   activeWorkOrdersCount: number;
+  activeJobCount: number;
+  activeJobs: number;
+  etaMinutes: number;
+  tier: string;
   score: number;
   matchScore: number;
   scoreBreakdown: ScoreBreakdown;
@@ -212,17 +217,31 @@ export function rankTechnicianCandidates(
     const scoreBreakdown = scoreTechnicianCandidate(candidate, context);
     const explanation = buildAdvisoryExplanation(candidate, context, scoreBreakdown);
 
+    const etaMinutes =
+      scoreBreakdown.proximityScore === 35
+        ? 25
+        : scoreBreakdown.proximityScore === 20
+        ? 40
+        : 60;
+    const tier =
+      candidate.activeWorkOrdersCount === 0 ? "TIER_1_PREFERRED" : "TIER_2_ELIGIBLE";
+
     ranked.push({
       id: candidate.technicianId,
       technicianId: candidate.technicianId,
       userId: candidate.userId,
       name: candidate.name,
+      fullName: candidate.name,
       employeeId: candidate.employeeId,
       branch: candidate.branch,
       status: candidate.status,
       skills: candidate.skills,
       trade: candidate.skills[0] ?? context.requiredCategory,
       activeWorkOrdersCount: candidate.activeWorkOrdersCount,
+      activeJobCount: candidate.activeWorkOrdersCount,
+      activeJobs: candidate.activeWorkOrdersCount,
+      etaMinutes,
+      tier,
       score: scoreBreakdown.totalScore,
       matchScore: scoreBreakdown.totalScore,
       scoreBreakdown,
@@ -329,17 +348,24 @@ export async function findMatchingTechniciansForWorkOrder(
         workloadScore: base.workloadScore,
         totalScore: fallbackTotal,
       };
+      const etaMinutes =
+        base.proximityScore === 35 ? 25 : base.proximityScore === 20 ? 40 : 60;
       fallbackRanked.push({
         id: candidate.technicianId,
         technicianId: candidate.technicianId,
         userId: candidate.userId,
         name: candidate.name,
+        fullName: candidate.name,
         employeeId: candidate.employeeId,
         branch: candidate.branch,
         status: candidate.status,
         skills: candidate.skills,
         trade: candidate.skills[0] ?? workOrder.category,
         activeWorkOrdersCount: candidate.activeWorkOrdersCount,
+        activeJobCount: candidate.activeWorkOrdersCount,
+        activeJobs: candidate.activeWorkOrdersCount,
+        etaMinutes,
+        tier: "TIER_2_ELIGIBLE",
         score: fallbackTotal,
         matchScore: fallbackTotal,
         scoreBreakdown,
