@@ -75,6 +75,31 @@ export function createApp() {
           } else if (url.indexOf("/api/invoices") !== -1) {
             var invId = extractId(body, ["invoice", "invoices", "data"]);
             if (invId) localStorage.setItem("lastInvoiceId", invId);
+          } else if (url.indexOf("/api/admin/users") !== -1) {
+            var usersList = Array.isArray(body) ? body : (body && (body.users || body.data));
+            var nonAdminId = null;
+            if (Array.isArray(usersList)) {
+              for (var j = 0; j < usersList.length; j++) {
+                if (usersList[j] && usersList[j].id && usersList[j].role !== "ADMIN") {
+                  nonAdminId = String(usersList[j].id);
+                  break;
+                }
+              }
+            }
+            var userId = nonAdminId || extractId(body, ["user", "users", "data"]);
+            if (userId) localStorage.setItem("lastUserId", userId);
+          } else if (url.indexOf("/api/admin/verifications") !== -1) {
+            var verId = extractId(body, ["verification", "verifications", "data"]);
+            if (verId) localStorage.setItem("lastVerificationId", verId);
+          } else if (url.indexOf("/api/leave-requests") !== -1) {
+            var leaveId = extractId(body, ["leaveRequest", "leaveRequests", "data"]);
+            if (leaveId) localStorage.setItem("lastLeaveRequestId", leaveId);
+          } else if (url.indexOf("/api/notifications") !== -1) {
+            var notifId = extractId(body, ["notification", "notifications", "data"]);
+            if (notifId) localStorage.setItem("lastNotificationId", notifId);
+          } else if (url.indexOf("/api/payments") !== -1) {
+            var payId = extractId(body, ["payment", "payments", "data"]);
+            if (payId) localStorage.setItem("lastPaymentId", payId);
           }
         } catch (e) {}
       }
@@ -130,6 +155,16 @@ export function createApp() {
               storageKey = "lastWorkOrderId";
             } else if (pathText.indexOf("/api/invoices/{id}") !== -1) {
               storageKey = "lastInvoiceId";
+            } else if (pathText.indexOf("/api/admin/users/{id}/role") !== -1) {
+              storageKey = "lastUserId";
+            } else if (pathText.indexOf("/api/admin/verifications/{id}") !== -1) {
+              storageKey = "lastVerificationId";
+            } else if (pathText.indexOf("/api/leave-requests/{id}/review") !== -1) {
+              storageKey = "lastLeaveRequestId";
+            } else if (pathText.indexOf("/api/notifications/{id}/read") !== -1) {
+              storageKey = "lastNotificationId";
+            } else if (pathText.indexOf("/api/payments/{id}/refund") !== -1) {
+              storageKey = "lastPaymentId";
             }
             if (!storageKey) return;
             var savedId = localStorage.getItem(storageKey);
@@ -233,10 +268,19 @@ export function createApp() {
                 statusBadge.textContent = role.label + " ✓";
 
                 var authHeaders = { Authorization: "Bearer " + token };
-                Promise.all([
+                var prefetches = [
                   window.fetch("/api/work-orders", { headers: authHeaders }).catch(function () {}),
                   window.fetch("/api/requests", { headers: authHeaders }).catch(function () {}),
-                ]).then(function () {
+                  window.fetch("/api/notifications", { headers: authHeaders }).catch(function () {}),
+                ];
+                if (role.key === "ADMIN") {
+                  prefetches.push(
+                    window.fetch("/api/admin/users", { headers: authHeaders }).catch(function () {}),
+                    window.fetch("/api/admin/verifications", { headers: authHeaders }).catch(function () {}),
+                    window.fetch("/api/leave-requests", { headers: authHeaders }).catch(function () {})
+                  );
+                }
+                Promise.all(prefetches).then(function () {
                   setTimeout(autoFillPathIds, 150);
                 });
               })
