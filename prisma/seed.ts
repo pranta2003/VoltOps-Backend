@@ -121,6 +121,8 @@ async function main() {
         department: "Field Operations",
         designation: "Senior Electrical Technician",
         status: TechnicianStatus.AVAILABLE,
+        verificationStatus: VerificationStatus.VERIFIED,
+        verifiedAt: new Date(),
         currentArea: "Gazipur",
       },
     });
