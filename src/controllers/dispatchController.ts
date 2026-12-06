@@ -26,6 +26,7 @@ export async function getWorkOrderMatchCandidates(
 
     return res.json({
       ...result,
+      data: result.candidates,
       advisoryOnly: true,
     });
   } catch (err) {

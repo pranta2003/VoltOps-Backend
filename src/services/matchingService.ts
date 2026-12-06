@@ -30,13 +30,19 @@ export interface ScoreBreakdown {
 }
 
 export interface RankedTechnicianCandidate {
+  id: string;
   technicianId: string;
   userId: string;
   name: string;
   employeeId: string;
   branch: string;
   status: TechnicianStatus;
+  verificationStatus?: string;
+  skills: string[];
+  trade: string;
   activeWorkOrdersCount: number;
+  score: number;
+  matchScore: number;
   scoreBreakdown: ScoreBreakdown;
   explanation: string;
 }
@@ -50,6 +56,37 @@ const ACTIVE_WORK_ORDER_STATUSES: WorkOrderStatus[] = [
 
 function normalize(value: string | null | undefined): string {
   return (value ?? "").trim().toLowerCase();
+}
+
+const STOP_WORDS = new Set([
+  "and",
+  "or",
+  "the",
+  "systems",
+  "system",
+  "services",
+  "service",
+  "maintenance",
+  "repair",
+  "work",
+]);
+
+function skillMatchesCategory(skill: string, requiredCategory: string): boolean {
+  const s = normalize(skill);
+  const req = normalize(requiredCategory);
+  if (!s || !req) return false;
+  if (s === req || s.includes(req) || req.includes(s)) return true;
+
+  const reqTokens = req
+    .split(/[\s,/&-]+/)
+    .filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
+  const skillTokens = s
+    .split(/[\s,/&-]+/)
+    .filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
+
+  return reqTokens.some((rt) =>
+    skillTokens.some((st) => st === rt || st.includes(rt) || rt.includes(st))
+  );
 }
 
 export function isTechnicianEligible(
@@ -69,9 +106,8 @@ export function isTechnicianEligible(
     return { eligible: false, reason: `Technician is currently ${candidate.status}.` };
   }
 
-  const requiredSkill = normalize(context.requiredCategory);
-  const hasMatchingSkill = candidate.skills.some(
-    (skill) => normalize(skill) === requiredSkill
+  const hasMatchingSkill = candidate.skills.some((skill) =>
+    skillMatchesCategory(skill, context.requiredCategory)
   );
   if (!hasMatchingSkill) {
     return { eligible: false, reason: "Missing required canonical trade skill." };
@@ -177,13 +213,18 @@ export function rankTechnicianCandidates(
     const explanation = buildAdvisoryExplanation(candidate, context, scoreBreakdown);
 
     ranked.push({
+      id: candidate.technicianId,
       technicianId: candidate.technicianId,
       userId: candidate.userId,
       name: candidate.name,
       employeeId: candidate.employeeId,
       branch: candidate.branch,
       status: candidate.status,
+      skills: candidate.skills,
+      trade: candidate.skills[0] ?? context.requiredCategory,
       activeWorkOrdersCount: candidate.activeWorkOrdersCount,
+      score: scoreBreakdown.totalScore,
+      matchScore: scoreBreakdown.totalScore,
       scoreBreakdown,
       explanation,
     });
@@ -263,11 +304,59 @@ export async function findMatchingTechniciansForWorkOrder(
     requireValidCertification: options.requireValidCertification ?? false,
   };
 
+  let candidates = rankTechnicianCandidates(candidateInputs, context);
+
+  // Fallback: if no exact/keyword trade match exists among available technicians,
+  // return available active technicians with a lower trade-match score so the
+  // Dispatcher is never dead-ended.
+  if (candidates.length === 0 && candidateInputs.length > 0) {
+    const fallbackRanked: RankedTechnicianCandidate[] = [];
+    for (const candidate of candidateInputs) {
+      if (!candidate.isActive) continue;
+      if (
+        candidate.status === TechnicianStatus.ON_LEAVE ||
+        candidate.status === TechnicianStatus.OFF_DUTY
+      ) {
+        continue;
+      }
+      const base = scoreTechnicianCandidate(candidate, context);
+      const fallbackSkillScore = 10;
+      const fallbackTotal =
+        fallbackSkillScore + base.proximityScore + base.workloadScore;
+      const scoreBreakdown: ScoreBreakdown = {
+        skillScore: fallbackSkillScore,
+        proximityScore: base.proximityScore,
+        workloadScore: base.workloadScore,
+        totalScore: fallbackTotal,
+      };
+      fallbackRanked.push({
+        id: candidate.technicianId,
+        technicianId: candidate.technicianId,
+        userId: candidate.userId,
+        name: candidate.name,
+        employeeId: candidate.employeeId,
+        branch: candidate.branch,
+        status: candidate.status,
+        skills: candidate.skills,
+        trade: candidate.skills[0] ?? workOrder.category,
+        activeWorkOrdersCount: candidate.activeWorkOrdersCount,
+        score: fallbackTotal,
+        matchScore: fallbackTotal,
+        scoreBreakdown,
+        explanation:
+          `Fallback advisory match (${fallbackTotal}/100): ${candidate.name} is ${candidate.status} ` +
+          `in ${candidate.branch} hub (cross-trade fallback for "${workOrder.category}").`,
+      });
+    }
+    fallbackRanked.sort((a, b) => b.score - a.score);
+    candidates = fallbackRanked;
+  }
+
   return {
     workOrderId: workOrder.id,
     orderNumber: workOrder.orderNumber,
     category: workOrder.category,
     customerHub: workOrder.customer.hub,
-    candidates: rankTechnicianCandidates(candidateInputs, context),
+    candidates,
   };
 }
