@@ -3,7 +3,7 @@ import { PrismaClient, SubscriptionStatus, AssetStatus } from "@prisma/client";
 import { z } from "zod";
 import { canonicalTradeSchema } from "../constants/trades";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
-import { getCache, setCache } from "../lib/redis";
+import { getCache, setCache, deleteCache } from "../lib/redis";
 
 const prisma = new PrismaClient();
 
@@ -77,6 +77,23 @@ export async function getCustomerSubscription(
     }
 
     const isPlanD = activeSub.plan.code === "PLAN_D";
+    const includedVisits =
+      activeSub.visitAllowance?.includedVisits ??
+      activeSub.customIncludedVisits ??
+      activeSub.plan.includedVisits ??
+      0;
+
+    const serviceRequestCount = await prisma.serviceRequest.count({
+      where: {
+        customerId: customer.id,
+        createdAt: { gte: activeSub.currentPeriodStart },
+      },
+    });
+    const consumedVisits = Math.max(
+      activeSub.visitAllowance?.consumedVisits ?? 0,
+      serviceRequestCount
+    );
+    const remainingVisits = Math.max(0, includedVisits - consumedVisits);
 
     const payload = {
       customerId: customer.id,
@@ -101,9 +118,9 @@ export async function getCustomerSubscription(
               id: activeSub.visitAllowance.id,
               periodStart: activeSub.visitAllowance.periodStart,
               periodEnd: activeSub.visitAllowance.periodEnd,
-              includedVisits: activeSub.visitAllowance.includedVisits,
-              consumedVisits: activeSub.visitAllowance.consumedVisits,
-              remainingVisits: activeSub.visitAllowance.remainingVisits,
+              includedVisits,
+              consumedVisits,
+              remainingVisits,
               recentLedger: activeSub.visitAllowance.usageLedger,
             }
           : null,
@@ -282,6 +299,234 @@ export async function updateCustomerAsset(
     });
 
     return res.json({ asset: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export const activateSubscriptionSchema = z.object({
+  plan: z.string().min(1, "plan is required"),
+  billingCycle: z.string().optional().default("monthly"),
+  transactionId: z.string().optional(),
+  facilityName: z.string().optional(),
+  address: z.string().optional(),
+});
+
+const PLAN_TIER_MAP: Record<
+  string,
+  {
+    code: string;
+    name: string;
+    coverageWindow: string;
+    includedVisits: number;
+    arrivalSlaMinutes: number | null;
+  }
+> = {
+  "8hr": {
+    code: "PLAN_A",
+    name: "Plan A — Standard",
+    coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
+    includedVisits: 15,
+    arrivalSlaMinutes: null,
+  },
+  plan_a: {
+    code: "PLAN_A",
+    name: "Plan A — Standard",
+    coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
+    includedVisits: 5,
+    arrivalSlaMinutes: null,
+  },
+  standard: {
+    code: "PLAN_A",
+    name: "Plan A — Standard",
+    coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
+    includedVisits: 15,
+    arrivalSlaMinutes: null,
+  },
+  "12hr": {
+    code: "PLAN_B",
+    name: "Plan B — Priority",
+    coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
+    includedVisits: 10,
+    arrivalSlaMinutes: 40,
+  },
+  plan_b: {
+    code: "PLAN_B",
+    name: "Plan B — Priority",
+    coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
+    includedVisits: 10,
+    arrivalSlaMinutes: 40,
+  },
+  priority: {
+    code: "PLAN_B",
+    name: "Plan B — Priority",
+    coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
+    includedVisits: 10,
+    arrivalSlaMinutes: 40,
+  },
+  "24hr": {
+    code: "PLAN_C",
+    name: "Plan C — Enterprise 24/7",
+    coverageWindow: "24/7",
+    includedVisits: 15,
+    arrivalSlaMinutes: 20,
+  },
+  plan_c: {
+    code: "PLAN_C",
+    name: "Plan C — Enterprise 24/7",
+    coverageWindow: "24/7",
+    includedVisits: 15,
+    arrivalSlaMinutes: 20,
+  },
+  enterprise: {
+    code: "PLAN_C",
+    name: "Plan C — Enterprise 24/7",
+    coverageWindow: "24/7",
+    includedVisits: 15,
+    arrivalSlaMinutes: 20,
+  },
+  plan_d: {
+    code: "PLAN_D",
+    name: "Plan D — Custom SLA",
+    coverageWindow: "Custom",
+    includedVisits: 15,
+    arrivalSlaMinutes: null,
+  },
+  custom: {
+    code: "PLAN_D",
+    name: "Plan D — Custom SLA",
+    coverageWindow: "Custom",
+    includedVisits: 15,
+    arrivalSlaMinutes: null,
+  },
+};
+
+export async function activateCustomerSubscription(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const userId = req.user!.userId;
+    const { plan, billingCycle, facilityName, address } = req.body as z.infer<
+      typeof activateSubscriptionSchema
+    >;
+
+    const tierKey = plan.trim().toLowerCase();
+    const tierDef = PLAN_TIER_MAP[tierKey];
+    if (!tierDef) {
+      return res.status(400).json({
+        error: `Unsupported plan '${plan}'. Supported plans: 8hr, 12hr, 24hr, standard, priority, enterprise, custom.`,
+      });
+    }
+
+    let customer = await prisma.customerProfile.findUnique({
+      where: { userId },
+    });
+
+    if (!customer) {
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { name: true },
+      });
+      if (!user) {
+        return res.status(404).json({ error: "User not found." });
+      }
+      customer = await prisma.customerProfile.create({
+        data: {
+          userId,
+          companyName: facilityName?.trim() || `${user.name}'s Facility`,
+          contactPerson: user.name,
+          phone: "",
+          address: address?.trim() || "",
+          hub: "Dhaka",
+        },
+      });
+    } else if (facilityName?.trim() || address?.trim()) {
+      customer = await prisma.customerProfile.update({
+        where: { id: customer.id },
+        data: {
+          ...(facilityName?.trim() ? { companyName: facilityName.trim() } : {}),
+          ...(address?.trim() ? { address: address.trim() } : {}),
+        },
+      });
+    }
+
+    let coveragePlan = await prisma.coveragePlan.findUnique({
+      where: { code: tierDef.code },
+    });
+
+    if (!coveragePlan) {
+      coveragePlan = await prisma.coveragePlan.create({
+        data: {
+          code: tierDef.code,
+          name: tierDef.name,
+          coverageWindow: tierDef.coverageWindow,
+          includedVisits: tierDef.includedVisits,
+          arrivalSlaMinutes: tierDef.arrivalSlaMinutes,
+          isActive: true,
+        },
+      });
+    }
+
+    const now = new Date();
+    const periodEnd = new Date(now);
+    if (
+      billingCycle?.toLowerCase() === "annual" ||
+      billingCycle?.toLowerCase() === "yearly"
+    ) {
+      periodEnd.setFullYear(periodEnd.getFullYear() + 1);
+    } else {
+      periodEnd.setMonth(periodEnd.getMonth() + 1);
+    }
+
+    const includedVisits = tierDef.includedVisits;
+
+    const subscription = await prisma.$transaction(async (tx) => {
+      await tx.customerSubscription.updateMany({
+        where: {
+          customerId: customer!.id,
+          status: SubscriptionStatus.ACTIVE,
+        },
+        data: { status: SubscriptionStatus.CANCELLED },
+      });
+
+      return tx.customerSubscription.create({
+        data: {
+          customerId: customer!.id,
+          planId: coveragePlan!.id,
+          status: SubscriptionStatus.ACTIVE,
+          startDate: now,
+          renewalDate: periodEnd,
+          currentPeriodStart: now,
+          currentPeriodEnd: periodEnd,
+          ...(tierDef.code === "PLAN_D"
+            ? { customIncludedVisits: includedVisits }
+            : {}),
+          visitAllowance: {
+            create: {
+              periodStart: now,
+              periodEnd,
+              includedVisits,
+              consumedVisits: 0,
+              remainingVisits: includedVisits,
+            },
+          },
+        },
+        include: {
+          plan: true,
+          visitAllowance: true,
+        },
+      });
+    });
+
+    await deleteCache(`sub:${customer.id}`);
+
+    return res.status(200).json({
+      customerId: customer.id,
+      companyName: customer.companyName,
+      subscription,
+    });
   } catch (err) {
     next(err);
   }
