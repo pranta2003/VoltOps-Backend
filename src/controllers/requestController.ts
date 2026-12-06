@@ -34,12 +34,29 @@ export async function createServiceRequest(
 
     let customerId: string;
     if (role === "CUSTOMER") {
-      const customer = await prisma.customerProfile.findUnique({
+      let customer = await prisma.customerProfile.findUnique({
         where: { userId },
         select: { id: true },
       });
       if (!customer) {
-        return res.status(404).json({ error: "Customer profile not found." });
+        const user = await prisma.user.findUnique({
+          where: { id: userId },
+          select: { name: true },
+        });
+        if (!user) {
+          return res.status(404).json({ error: "Customer profile not found." });
+        }
+        customer = await prisma.customerProfile.create({
+          data: {
+            userId,
+            companyName: `${user.name}'s Facility`,
+            contactPerson: user.name,
+            phone: "",
+            address: req.body.facilityAddress || "Dhaka",
+            hub: "Dhaka",
+          },
+          select: { id: true },
+        });
       }
       customerId = customer.id;
     } else {
@@ -62,16 +79,53 @@ export async function createServiceRequest(
       }
     }
 
-    // Verify active subscription & remaining visits
-    const activeSub = await prisma.customerSubscription.findFirst({
+    // Verify active subscription & remaining visits (auto-provision PLAN_A if missing)
+    let activeSub = await prisma.customerSubscription.findFirst({
       where: { customerId, status: SubscriptionStatus.ACTIVE },
       include: { plan: true, visitAllowance: true },
       orderBy: { createdAt: "desc" },
     });
 
     if (!activeSub) {
-      return res.status(403).json({
-        error: "An active subscription is required to submit a service request.",
+      let planA = await prisma.coveragePlan.findUnique({
+        where: { code: "PLAN_A" },
+      });
+      if (!planA) {
+        planA = await prisma.coveragePlan.create({
+          data: {
+            code: "PLAN_A",
+            name: "Plan A — Standard",
+            coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
+            includedVisits: 15,
+            arrivalSlaMinutes: null,
+            isActive: true,
+          },
+        });
+      }
+      const now = new Date();
+      const periodEnd = new Date(now);
+      periodEnd.setMonth(periodEnd.getMonth() + 1);
+
+      activeSub = await prisma.customerSubscription.create({
+        data: {
+          customerId,
+          planId: planA.id,
+          status: SubscriptionStatus.ACTIVE,
+          startDate: now,
+          renewalDate: periodEnd,
+          currentPeriodStart: now,
+          currentPeriodEnd: periodEnd,
+          visitAllowance: {
+            create: {
+              periodStart: now,
+              periodEnd,
+              includedVisits: 15,
+              consumedVisits: 0,
+              remainingVisits: 15,
+            },
+          },
+        },
+        include: { plan: true, visitAllowance: true },
       });
     }
 
