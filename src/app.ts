@@ -100,6 +100,9 @@ export function createApp() {
           } else if (url.indexOf("/api/payments") !== -1) {
             var payId = extractId(body, ["payment", "payments", "data"]);
             if (payId) localStorage.setItem("lastPaymentId", payId);
+          } else if (url.indexOf("/api/technicians") !== -1) {
+            var techId = extractId(body, ["technician", "technicians", "data"]);
+            if (techId) localStorage.setItem("lastTechnicianId", techId);
           }
         } catch (e) {}
       }
@@ -137,6 +140,44 @@ export function createApp() {
         }
         el.dispatchEvent(new Event("input", { bubbles: true }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+
+      function setReactTextareaValue(el, value) {
+        var descriptor = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
+        if (descriptor && descriptor.set) {
+          descriptor.set.call(el, value);
+        } else {
+          el.value = value;
+        }
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+
+      function autoFillRequestBodies() {
+        try {
+          var replacements = [
+            { placeholder: "sr-example-id", key: "lastRequestId" },
+            { placeholder: "tech-01", key: "lastTechnicianId" },
+            { placeholder: "wo-example-id", key: "lastWorkOrderId" },
+            { placeholder: "inv-example-id", key: "lastInvoiceId" },
+          ];
+          var textareas = document.querySelectorAll(".opblock textarea.body-param__text, .opblock textarea");
+          textareas.forEach(function (ta) {
+            var val = ta.value;
+            if (!val) return;
+            var nextVal = val;
+            for (var i = 0; i < replacements.length; i++) {
+              var item = replacements[i];
+              var saved = localStorage.getItem(item.key);
+              if (saved && nextVal.indexOf(item.placeholder) !== -1) {
+                nextVal = nextVal.split(item.placeholder).join(saved);
+              }
+            }
+            if (nextVal !== val) {
+              setReactTextareaValue(ta, nextVal);
+            }
+          });
+        } catch (e) {}
       }
 
       function autoFillPathIds() {
@@ -178,6 +219,7 @@ export function createApp() {
               }
             });
           });
+          autoFillRequestBodies();
         } catch (e) {}
       }
 
@@ -273,6 +315,17 @@ export function createApp() {
                   window.fetch("/api/requests", { headers: authHeaders }).catch(function () {}),
                   window.fetch("/api/notifications", { headers: authHeaders }).catch(function () {}),
                 ];
+                if (role.key === "DISPATCHER" || role.key === "ADMIN") {
+                  prefetches.push(
+                    window.fetch("/api/technicians", { headers: authHeaders }).catch(function () {}),
+                    window.fetch("/api/invoices", { headers: authHeaders }).catch(function () {})
+                  );
+                }
+                if (role.key === "CUSTOMER") {
+                  prefetches.push(
+                    window.fetch("/api/invoices", { headers: authHeaders }).catch(function () {})
+                  );
+                }
                 if (role.key === "ADMIN") {
                   prefetches.push(
                     window.fetch("/api/admin/users", { headers: authHeaders }).catch(function () {}),
