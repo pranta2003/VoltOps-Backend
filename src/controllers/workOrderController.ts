@@ -22,6 +22,19 @@ import { emitToRole, emitToUser } from "../lib/socket";
 
 const prisma = new PrismaClient();
 
+function mapWorkOrderStatusToServiceRequestStatus(
+  status: WorkOrderStatus
+): ServiceRequestStatus {
+  switch (status) {
+    case WorkOrderStatus.COMPLETED:
+      return ServiceRequestStatus.RESOLVED;
+    case WorkOrderStatus.CANCELLED:
+      return ServiceRequestStatus.CANCELLED;
+    default:
+      return ServiceRequestStatus.CONVERTED;
+  }
+}
+
 export async function listWorkOrders(
   req: Request,
   res: Response,
@@ -347,6 +360,13 @@ export async function assignWorkOrder(
         },
       });
 
+      if (workOrder.serviceRequestId) {
+        await tx.serviceRequest.update({
+          where: { id: workOrder.serviceRequestId },
+          data: { status: mapWorkOrderStatusToServiceRequestStatus(updated.status) },
+        });
+      }
+
       await tx.workOrderAssignmentHistory.create({
         data: {
           workOrderId: workOrder.id,
@@ -466,9 +486,20 @@ export async function updateWorkOrderStatus(
       updateData.cancellationReason = cancellationReason;
     }
 
-    const updated = await prisma.workOrder.update({
-      where: { id: workOrder.id },
-      data: updateData,
+    const updated = await prisma.$transaction(async (tx) => {
+      const wo = await tx.workOrder.update({
+        where: { id: workOrder.id },
+        data: updateData,
+      });
+
+      if (workOrder.serviceRequestId) {
+        await tx.serviceRequest.update({
+          where: { id: workOrder.serviceRequestId },
+          data: { status: mapWorkOrderStatusToServiceRequestStatus(nextStatus) },
+        });
+      }
+
+      return wo;
     });
 
     emitToUser(workOrder.customer.userId, "work-order:status-changed", {
@@ -597,6 +628,13 @@ export async function signOffWorkOrder(
           status: WorkOrderStatus.COMPLETED,
         },
       });
+
+      if (workOrder.serviceRequestId) {
+        await tx.serviceRequest.update({
+          where: { id: workOrder.serviceRequestId },
+          data: { status: ServiceRequestStatus.RESOLVED },
+        });
+      }
 
       await tx.notification.create({
         data: {
