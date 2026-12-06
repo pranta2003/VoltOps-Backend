@@ -141,6 +141,29 @@ async function main() {
     });
   }
 
+  // --- Ensure seeded technician has an idempotent PENDING_REVIEW verification record ---
+  const techProfileForVerification = await prisma.technicianProfile.findUnique({
+    where: { userId: technicianUser.id },
+  });
+
+  if (techProfileForVerification) {
+    const existingVerification = await prisma.technicianVerification.findFirst({
+      where: { technicianId: techProfileForVerification.id },
+    });
+
+    if (!existingVerification) {
+      await prisma.technicianVerification.create({
+        data: {
+          technicianId: techProfileForVerification.id,
+          documentType: "ELECTRICAL_LICENSE",
+          documentNumber: "ABC-ELEC-2026-001",
+          status: "PENDING",
+          notes: "Seeded demo credential verification awaiting admin review.",
+        },
+      });
+    }
+  }
+
   // --- Track A: Coverage Plans (4 canonical plans) ---
   const planDefs = [
     {
