@@ -70,7 +70,7 @@ export const openApiSpec = {
     "/api/health": {
       get: {
         tags: ["Health"],
-        summary: "Health check",
+        summary: "[PUBLIC] Health check",
         description: "Checks API uptime and PostgreSQL connectivity.",
         responses: {
           "200": {
@@ -95,7 +95,7 @@ export const openApiSpec = {
     "/api/auth/login": {
       post: {
         tags: ["Auth"],
-        summary: "Log in with email and password",
+        summary: "[PUBLIC] Log in with email and password",
         requestBody: {
           required: true,
           content: {
@@ -159,7 +159,7 @@ export const openApiSpec = {
     "/api/auth/me": {
       get: {
         tags: ["Auth"],
-        summary: "Get current authenticated user",
+        summary: "[ANY ROLE] Get current authenticated user",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "Authenticated user profile" },
@@ -170,7 +170,7 @@ export const openApiSpec = {
     "/api/customers/subscription": {
       get: {
         tags: ["Customers & Requests"],
-        summary: "Get customer subscription & SLA tier",
+        summary: "[CUSTOMER] Get customer subscription & SLA tier",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "Customer subscription details" },
@@ -181,7 +181,7 @@ export const openApiSpec = {
     "/api/customers/assets": {
       get: {
         tags: ["Customers & Requests"],
-        summary: "List customer electrical assets",
+        summary: "[CUSTOMER] List customer electrical assets",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "Paginated list of customer assets" },
@@ -189,7 +189,7 @@ export const openApiSpec = {
       },
       post: {
         tags: ["Customers & Requests"],
-        summary: "Register a new customer electrical asset",
+        summary: "[CUSTOMER] Register a new customer electrical asset",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -224,7 +224,7 @@ export const openApiSpec = {
     "/api/customers/assets/{id}": {
       patch: {
         tags: ["Customers & Requests"],
-        summary: "Update a customer electrical asset",
+        summary: "[CUSTOMER] Update a customer electrical asset",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -258,7 +258,7 @@ export const openApiSpec = {
     "/api/requests": {
       get: {
         tags: ["Customers & Requests"],
-        summary: "List service requests",
+        summary: "[ANY ROLE] List service requests",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "List of service requests" },
@@ -266,7 +266,7 @@ export const openApiSpec = {
       },
       post: {
         tags: ["Customers & Requests"],
-        summary: "Create a service request",
+        summary: "[CUSTOMER] Create a service request",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -319,7 +319,7 @@ export const openApiSpec = {
     "/api/requests/{id}": {
       get: {
         tags: ["Customers & Requests"],
-        summary: "Get a service request by ID",
+        summary: "[ANY ROLE] Get a service request by ID",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -333,7 +333,7 @@ export const openApiSpec = {
     "/api/requests/{id}/status": {
       patch: {
         tags: ["Customers & Requests"],
-        summary: "Update service request status",
+        summary: "[DISPATCHER / ADMIN] Update service request status",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -367,7 +367,7 @@ export const openApiSpec = {
     "/api/work-orders/{id}/confirm": {
       post: {
         tags: ["Customers & Requests"],
-        summary: "Customer confirms completed work order",
+        summary: "[CUSTOMER] Customer confirms completed work order",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -401,7 +401,7 @@ export const openApiSpec = {
     "/api/work-orders": {
       get: {
         tags: ["Work Orders, Dispatch & Notifications"],
-        summary: "List work orders",
+        summary: "[ANY ROLE] List work orders",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "List of work orders" },
@@ -409,7 +409,7 @@ export const openApiSpec = {
       },
       post: {
         tags: ["Work Orders, Dispatch & Notifications"],
-        summary: "Create a work order from a service request",
+        summary: "[DISPATCHER / ADMIN] Create a work order from a service request",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -436,7 +436,7 @@ export const openApiSpec = {
     "/api/work-orders/{id}/assign": {
       patch: {
         tags: ["Work Orders, Dispatch & Notifications"],
-        summary: "Assign a technician to a work order",
+        summary: "[DISPATCHER / ADMIN] Assign a technician to a work order",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -470,7 +470,7 @@ export const openApiSpec = {
     "/api/work-orders/{id}/status": {
       patch: {
         tags: ["Work Orders, Dispatch & Notifications"],
-        summary: "Transition work order status",
+        summary: "[ANY ROLE] Transition work order status",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -512,7 +512,7 @@ export const openApiSpec = {
     "/api/work-orders/{id}/completion-report": {
       post: {
         tags: ["Work Orders, Dispatch & Notifications"],
-        summary: "Submit technician completion report",
+        summary: "[TECHNICIAN] Submit technician completion report",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -560,7 +560,7 @@ export const openApiSpec = {
     "/api/work-orders/{id}/sign-off": {
       post: {
         tags: ["Work Orders, Dispatch & Notifications"],
-        summary: "Dispatcher/Admin signs off on completed work order",
+        summary: "[DISPATCHER / ADMIN] Dispatcher/Admin signs off on completed work order",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -573,7 +573,7 @@ export const openApiSpec = {
     "/api/dispatch/match/{workOrderId}": {
       get: {
         tags: ["Work Orders, Dispatch & Notifications"],
-        summary: "Get ranked technician match candidates for a work order",
+        summary: "[DISPATCHER / ADMIN] Get ranked technician match candidates for a work order",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "workOrderId", in: "path", required: true, schema: { type: "string" } },
@@ -586,7 +586,7 @@ export const openApiSpec = {
     "/api/notifications": {
       get: {
         tags: ["Work Orders, Dispatch & Notifications"],
-        summary: "List notifications for current user",
+        summary: "[ANY ROLE] List notifications for current user",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "List of notifications" },
@@ -596,7 +596,7 @@ export const openApiSpec = {
     "/api/notifications/{id}/read": {
       patch: {
         tags: ["Work Orders, Dispatch & Notifications"],
-        summary: "Mark a notification as read",
+        summary: "[ANY ROLE] Mark a notification as read",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -609,7 +609,7 @@ export const openApiSpec = {
     "/api/invoices": {
       get: {
         tags: ["Billing & Payments"],
-        summary: "List invoices (paginated, filterable by status)",
+        summary: "[ANY ROLE] List invoices (paginated, filterable by status)",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "page", in: "query", schema: { type: "integer" } },
@@ -629,7 +629,7 @@ export const openApiSpec = {
       },
       post: {
         tags: ["Billing & Payments"],
-        summary: "Create a BDT invoice with 5% VAT for a work order (ADMIN, DISPATCHER)",
+        summary: "[DISPATCHER / ADMIN] Create a BDT invoice with 5% VAT for a work order",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -678,7 +678,7 @@ export const openApiSpec = {
     "/api/invoices/{id}": {
       get: {
         tags: ["Billing & Payments"],
-        summary: "Get invoice details with items and payments",
+        summary: "[ANY ROLE] Get invoice details with items and payments",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -693,7 +693,7 @@ export const openApiSpec = {
     "/api/invoices/{id}/items": {
       patch: {
         tags: ["Billing & Payments"],
-        summary: "Update line items on a DRAFT invoice (blocked once ISSUED/PAID)",
+        summary: "[DISPATCHER / ADMIN] Update line items on a DRAFT invoice (blocked once ISSUED/PAID)",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -741,7 +741,7 @@ export const openApiSpec = {
     "/api/payments/initiate": {
       post: {
         tags: ["Billing & Payments"],
-        summary: "Initiate an idempotent payment for an invoice (CUSTOMER, ADMIN)",
+        summary: "[CUSTOMER / ADMIN] Initiate an idempotent payment for an invoice",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -773,7 +773,7 @@ export const openApiSpec = {
     "/api/payments/webhooks/{provider}": {
       post: {
         tags: ["Billing & Payments"],
-        summary: "Process payment provider webhook (HMAC-SHA256 verified & idempotent)",
+        summary: "[PUBLIC] Process payment provider webhook (HMAC-SHA256 verified & idempotent)",
         parameters: [
           {
             name: "provider",
@@ -791,7 +791,7 @@ export const openApiSpec = {
     "/api/payments/{id}/refund": {
       post: {
         tags: ["Billing & Payments"],
-        summary: "Refund a succeeded payment in BDT (ADMIN only)",
+        summary: "[ADMIN] Refund a succeeded payment in BDT",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -824,7 +824,7 @@ export const openApiSpec = {
     "/api/auth/google": {
       post: {
         tags: ["Auth"],
-        summary: "Authenticate with a Firebase Google ID token",
+        summary: "[PUBLIC] Authenticate with a Firebase Google ID token",
         requestBody: {
           required: true,
           content: {
@@ -849,7 +849,7 @@ export const openApiSpec = {
     "/api/dispatcher/metrics": {
       get: {
         tags: ["Dispatcher Dashboard"],
-        summary: "Get live dispatcher dashboard metrics",
+        summary: "[DISPATCHER / ADMIN] Get live dispatcher dashboard metrics",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "Active/unassigned work orders, pending requests, available technicians, SLA rate" },
@@ -860,7 +860,7 @@ export const openApiSpec = {
     "/api/dispatcher/work-orders": {
       get: {
         tags: ["Dispatcher Dashboard"],
-        summary: "List paginated/filtered work orders for dispatcher",
+        summary: "[DISPATCHER / ADMIN] List paginated/filtered work orders for dispatcher",
         security: [{ bearerAuth: [] }],
         responses: { "200": { description: "Paginated work orders" } },
       },
@@ -868,7 +868,7 @@ export const openApiSpec = {
     "/api/dispatcher/requests": {
       get: {
         tags: ["Dispatcher Dashboard"],
-        summary: "List filtered service requests for dispatcher",
+        summary: "[DISPATCHER / ADMIN] List filtered service requests for dispatcher",
         security: [{ bearerAuth: [] }],
         responses: { "200": { description: "Paginated service requests" } },
       },
@@ -876,7 +876,7 @@ export const openApiSpec = {
     "/api/dispatcher/events": {
       get: {
         tags: ["Dispatcher Dashboard"],
-        summary: "Get recent operational events feed (newest-first)",
+        summary: "[DISPATCHER / ADMIN] Get recent operational events feed (newest-first)",
         security: [{ bearerAuth: [] }],
         responses: { "200": { description: "Recent assignment, audit, and notification events" } },
       },
@@ -884,7 +884,7 @@ export const openApiSpec = {
     "/api/technicians": {
       get: {
         tags: ["Technicians & Leave"],
-        summary: "List technicians (filterable by status, trade, verified)",
+        summary: "[DISPATCHER / ADMIN] List technicians (filterable by status, trade, verified)",
         security: [{ bearerAuth: [] }],
         responses: { "200": { description: "Paginated technician list" } },
       },
@@ -892,7 +892,7 @@ export const openApiSpec = {
     "/api/technicians/me": {
       get: {
         tags: ["Technicians & Leave"],
-        summary: "Get authenticated technician passport and active work order count",
+        summary: "[TECHNICIAN] Get authenticated technician passport and active work order count",
         security: [{ bearerAuth: [] }],
         responses: { "200": { description: "Technician passport profile" } },
       },
@@ -900,7 +900,7 @@ export const openApiSpec = {
     "/api/technicians/me/status": {
       patch: {
         tags: ["Technicians & Leave"],
-        summary: "Toggle technician duty status (AVAILABLE | BUSY | OFF_DUTY)",
+        summary: "[TECHNICIAN] Toggle technician duty status (AVAILABLE | BUSY | OFF_DUTY)",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -932,7 +932,7 @@ export const openApiSpec = {
     "/api/leave-requests": {
       post: {
         tags: ["Technicians & Leave"],
-        summary: "Submit a leave request (TECHNICIAN)",
+        summary: "[TECHNICIAN] Submit a leave request",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -962,7 +962,7 @@ export const openApiSpec = {
       },
       get: {
         tags: ["Technicians & Leave"],
-        summary: "List leave requests (own for technician, all for dispatcher/admin)",
+        summary: "[TECHNICIAN / DISPATCHER / ADMIN] List leave requests (own for technician, all for dispatcher/admin)",
         security: [{ bearerAuth: [] }],
         responses: { "200": { description: "Paginated leave requests" } },
       },
@@ -970,7 +970,7 @@ export const openApiSpec = {
     "/api/leave-requests/{id}/review": {
       patch: {
         tags: ["Technicians & Leave"],
-        summary: "Approve or reject a leave request (ADMIN / DISPATCHER)",
+        summary: "[DISPATCHER / ADMIN] Approve or reject a leave request",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -1000,7 +1000,7 @@ export const openApiSpec = {
     "/api/admin/users": {
       get: {
         tags: ["Admin Governance"],
-        summary: "List users filterable by role and isActive (ADMIN)",
+        summary: "[ADMIN] List users filterable by role and isActive",
         security: [{ bearerAuth: [] }],
         responses: { "200": { description: "Paginated user list" } },
       },
@@ -1008,7 +1008,7 @@ export const openApiSpec = {
     "/api/admin/users/{id}/role": {
       patch: {
         tags: ["Admin Governance"],
-        summary: "Update user role or active status (ADMIN)",
+        summary: "[ADMIN] Update user role or active status",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -1043,7 +1043,7 @@ export const openApiSpec = {
     "/api/admin/verifications": {
       get: {
         tags: ["Admin Governance"],
-        summary: "List technician verification records (ADMIN)",
+        summary: "[ADMIN] List technician verification records",
         security: [{ bearerAuth: [] }],
         responses: { "200": { description: "Paginated verification records" } },
       },
@@ -1051,7 +1051,7 @@ export const openApiSpec = {
     "/api/admin/verifications/{id}": {
       patch: {
         tags: ["Admin Governance"],
-        summary: "Approve or reject a technician verification (ADMIN)",
+        summary: "[ADMIN] Approve or reject a technician verification",
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
@@ -1081,7 +1081,7 @@ export const openApiSpec = {
     "/api/admin/audit-logs": {
       get: {
         tags: ["Admin Governance"],
-        summary: "Query immutable audit logs (ADMIN)",
+        summary: "[ADMIN] Query immutable audit logs",
         security: [{ bearerAuth: [] }],
         responses: { "200": { description: "Paginated audit logs" } },
       },
