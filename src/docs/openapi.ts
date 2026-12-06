@@ -39,31 +39,31 @@ export const openApiSpec = {
     },
   },
   tags: [
-    { name: "Health", description: "Service and database health checks" },
-    { name: "Auth", description: "Authentication and current user profile" },
+    { name: "Health", description: "Login: Public" },
+    { name: "Auth", description: "Login: Public / Any Role" },
     {
       name: "Customers & Requests",
-      description: "Track A — Customer subscriptions, assets, service requests, and confirmations",
+      description: "Login: Customer (Dispatcher/Admin for status)",
     },
     {
       name: "Work Orders, Dispatch & Notifications",
-      description: "Track B — Work order lifecycle, technician matching, and notifications",
+      description: "Login: Dispatcher / Admin (Technician for completion report)",
     },
     {
       name: "Billing & Payments",
-      description: "Track C — BDT invoicing (5% VAT), idempotent payments, webhooks, and refunds",
+      description: "Login: Admin / Dispatcher (Customer for payment)",
     },
     {
       name: "Dispatcher Dashboard",
-      description: "Live dispatcher metrics, work orders, service requests, and operational events",
+      description: "Login: Dispatcher / Admin",
     },
     {
       name: "Technicians & Leave",
-      description: "Track C (Part 2) — Technician passport, duty status, and leave management",
+      description: "Login: Technician (Dispatcher/Admin for list & review)",
     },
     {
       name: "Admin Governance",
-      description: "Track C (Part 2) — User management, technician verification, and audit logs",
+      description: "Login: Admin",
     },
   ],
   paths: {
