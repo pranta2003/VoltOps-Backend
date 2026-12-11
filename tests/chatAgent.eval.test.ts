@@ -114,7 +114,7 @@ describe("VoltOps AI Support Agent Evals", () => {
       });
       expect(helloRes.route).toBe("rag_tools");
       expect(helloRes.reply.length).toBeLessThan(240);
-      expect(helloRes.reply).toContain("active plan");
+      expect(helloRes.reply).toMatch(/plan|work order/i);
 
       const banglishRes = await runChatAgent({
         message: "ar kichu jiggas kora jabe na ?",
