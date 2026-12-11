@@ -1,3 +1,4 @@
+import https from "https";
 import { Request, Response, NextFunction } from "express";
 import { PrismaClient, SubscriptionStatus, AssetStatus } from "@prisma/client";
 import { z } from "zod";
@@ -565,6 +566,58 @@ export const initSslcommerzSchema = z.object({
   contactPhone: z.string().optional(),
 });
 
+function sslcommerzHttpsRequest(
+  urlString: string,
+  options: { method: "GET" | "POST"; body?: string }
+): Promise<{ statusCode: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const parsedUrl = new URL(urlString);
+    const bodyStr = options.body || "";
+    const headers: Record<string, string | number> = {
+      "User-Agent": "VoltOps-Backend/1.0",
+    };
+    if (options.method === "POST") {
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      headers["Content-Length"] = Buffer.byteLength(bodyStr);
+    }
+
+    const req = https.request(
+      {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port ? Number(parsedUrl.port) : 443,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: options.method,
+        headers,
+        timeout: 15000,
+        rejectUnauthorized: parsedUrl.hostname !== "sandbox.sslcommerz.com",
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      }
+    );
+
+    req.on("timeout", () => {
+      req.destroy(Object.assign(new Error("Request timed out after 15000ms"), { code: "ETIMEDOUT" }));
+    });
+
+    req.on("error", (err: NodeJS.ErrnoException) => {
+      reject(err);
+    });
+
+    if (options.method === "POST" && bodyStr) {
+      req.write(bodyStr);
+    }
+    req.end();
+  });
+}
+
 function getFrontendUrl(): string {
   return (process.env.FRONTEND_URL || "https://voltops-frontend.vercel.app").replace(/\/+$/, "");
 }
@@ -637,23 +690,39 @@ export async function initSslcommerzSession(
       product_profile: "non-physical-goods",
     });
 
-    const sslResponse = await fetch(`${getSslcommerzBaseUrl()}/gwprocess/v4/api.php`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: form.toString(),
-    });
-
-    if (!sslResponse.ok) {
+    let sslResponse: { statusCode: number; body: string };
+    try {
+      sslResponse = await sslcommerzHttpsRequest(
+        `${getSslcommerzBaseUrl()}/gwprocess/v4/api.php`,
+        { method: "POST", body: form.toString() }
+      );
+    } catch (connErr) {
+      const errObj = connErr as NodeJS.ErrnoException;
+      const code = errObj.code || "UNKNOWN";
+      const msg = errObj.message || String(connErr);
+      console.error(`[SSLCommerz] Connection failed (${code}): ${msg}`);
       return res.status(502).json({
-        error: `SSLCommerz gateway returned HTTP ${sslResponse.status}.`,
+        error: `SSLCommerz sandbox connection failed (${code}): ${msg}`,
       });
     }
 
-    const sslData = (await sslResponse.json()) as {
+    if (sslResponse.statusCode < 200 || sslResponse.statusCode >= 300) {
+      return res.status(502).json({
+        error: `SSLCommerz gateway returned HTTP ${sslResponse.statusCode}.`,
+      });
+    }
+
+    const sslData = JSON.parse(sslResponse.body) as {
       status?: string;
       GatewayPageURL?: string;
       failedreason?: string;
     };
+
+    if (sslData.status === "FAILED") {
+      return res.status(400).json({
+        error: sslData.failedreason || "SSLCommerz rejected the payment session.",
+      });
+    }
 
     if (sslData.status !== "SUCCESS" || !sslData.GatewayPageURL) {
       return res.status(502).json({
@@ -698,9 +767,9 @@ export async function sslcommerzSuccess(
       const validateUrl =
         `${getSslcommerzBaseUrl()}/validator/api/validationserverAPI.php` +
         `?val_id=${encodeURIComponent(valId)}&store_id=${encodeURIComponent(storeId)}&store_passwd=${encodeURIComponent(storePasswd)}&format=json`;
-      const valRes = await fetch(validateUrl).catch(() => null);
-      if (valRes && valRes.ok) {
-        const valData = (await valRes.json()) as { status?: string };
+      const valRes = await sslcommerzHttpsRequest(validateUrl, { method: "GET" }).catch(() => null);
+      if (valRes && valRes.statusCode >= 200 && valRes.statusCode < 300) {
+        const valData = JSON.parse(valRes.body) as { status?: string };
         if (valData.status && !["VALID", "VALIDATED"].includes(valData.status)) {
           return res.redirect(
             302,
