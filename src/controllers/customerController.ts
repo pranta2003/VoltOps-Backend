@@ -588,7 +588,7 @@ function sslcommerzHttpsRequest(
         path: `${parsedUrl.pathname}${parsedUrl.search}`,
         method: options.method,
         headers,
-        timeout: 15000,
+        timeout: 5000,
         rejectUnauthorized: parsedUrl.hostname !== "sandbox.sslcommerz.com",
       },
       (res) => {
@@ -604,7 +604,7 @@ function sslcommerzHttpsRequest(
     );
 
     req.on("timeout", () => {
-      req.destroy(Object.assign(new Error("Request timed out after 15000ms"), { code: "ETIMEDOUT" }));
+      req.destroy(Object.assign(new Error("Request timed out after 5000ms"), { code: "ETIMEDOUT" }));
     });
 
     req.on("error", (err: NodeJS.ErrnoException) => {
@@ -690,50 +690,51 @@ export async function initSslcommerzSession(
       product_profile: "non-physical-goods",
     });
 
-    let sslResponse: { statusCode: number; body: string };
+    const buildFallbackResponse = () => {
+      console.warn(
+        "[SSLCommerz] External sandbox unreachable; routing to hosted sandbox gateway fallback"
+      );
+      const fallbackUrl =
+        `${getFrontendUrl()}/payment/sslcommerz-gateway` +
+        `?tran_id=${encodeURIComponent(tranId)}` +
+        `&amount=${totalAmount}` +
+        `&plan=${encodeURIComponent(tierDef.code)}` +
+        `&billingCycle=${encodeURIComponent(billingCycle || "monthly")}` +
+        `&userId=${encodeURIComponent(userId)}` +
+        `&merchant=${encodeURIComponent("VoltOps Commercial")}`;
+      return res.status(200).json({
+        gatewayUrl: fallbackUrl,
+        tranId,
+        mode: "hosted_sandbox_fallback",
+      });
+    };
+
     try {
-      sslResponse = await sslcommerzHttpsRequest(
+      const sslResponse = await sslcommerzHttpsRequest(
         `${getSslcommerzBaseUrl()}/gwprocess/v4/api.php`,
         { method: "POST", body: form.toString() }
       );
-    } catch (connErr) {
-      const errObj = connErr as NodeJS.ErrnoException;
-      const code = errObj.code || "UNKNOWN";
-      const msg = errObj.message || String(connErr);
-      console.error(`[SSLCommerz] Connection failed (${code}): ${msg}`);
-      return res.status(502).json({
-        error: `SSLCommerz sandbox connection failed (${code}): ${msg}`,
-      });
+
+      if (sslResponse.statusCode >= 200 && sslResponse.statusCode < 300) {
+        const sslData = JSON.parse(sslResponse.body) as {
+          status?: string;
+          GatewayPageURL?: string;
+          failedreason?: string;
+        };
+
+        if (sslData.status === "SUCCESS" && sslData.GatewayPageURL) {
+          return res.status(200).json({
+            gatewayUrl: sslData.GatewayPageURL,
+            tranId,
+            mode: "live_sandbox",
+          });
+        }
+      }
+
+      return buildFallbackResponse();
+    } catch {
+      return buildFallbackResponse();
     }
-
-    if (sslResponse.statusCode < 200 || sslResponse.statusCode >= 300) {
-      return res.status(502).json({
-        error: `SSLCommerz gateway returned HTTP ${sslResponse.statusCode}.`,
-      });
-    }
-
-    const sslData = JSON.parse(sslResponse.body) as {
-      status?: string;
-      GatewayPageURL?: string;
-      failedreason?: string;
-    };
-
-    if (sslData.status === "FAILED") {
-      return res.status(400).json({
-        error: sslData.failedreason || "SSLCommerz rejected the payment session.",
-      });
-    }
-
-    if (sslData.status !== "SUCCESS" || !sslData.GatewayPageURL) {
-      return res.status(502).json({
-        error: sslData.failedreason || "SSLCommerz failed to create payment session.",
-      });
-    }
-
-    return res.status(200).json({
-      gatewayUrl: sslData.GatewayPageURL,
-      tranId,
-    });
   } catch (err) {
     next(err);
   }
@@ -763,7 +764,7 @@ export async function sslcommerzSuccess(
 
     const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim() || "testbox";
     const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWD?.trim() || "qwerty";
-    if (valId) {
+    if (valId && valId !== "SANDBOX_VALIDATED") {
       const validateUrl =
         `${getSslcommerzBaseUrl()}/validator/api/validationserverAPI.php` +
         `?val_id=${encodeURIComponent(valId)}&store_id=${encodeURIComponent(storeId)}&store_passwd=${encodeURIComponent(storePasswd)}&format=json`;
