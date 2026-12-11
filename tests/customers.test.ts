@@ -203,6 +203,46 @@ describe("Track A — Customer Assets API", () => {
     expect(res.body.gatewayUrl).toBe(
       "https://sandbox.sslcommerz.com/EasyCheckOut/test-session"
     );
+    expect(res.body.mode).toBe("live_sandbox");
+    expect(res.body.tranId).toMatch(/^VOLT-/);
+    httpsSpy.mockRestore();
+  });
+
+  it("falls back to hosted_sandbox_fallback when sandbox.sslcommerz.com times out (ETIMEDOUT)", async () => {
+    process.env.FRONTEND_URL = "https://voltops-frontend.vercel.app";
+    mockPrisma.user.findUnique.mockResolvedValue({
+      name: "Test User",
+      email: "cust1@test.com",
+    });
+
+    const httpsSpy = vi.spyOn(https, "request").mockImplementation((() => {
+      const req = new EventEmitter() as EventEmitter & {
+        write: () => void;
+        end: () => void;
+        destroy: () => void;
+      };
+      req.write = vi.fn();
+      req.destroy = vi.fn();
+      req.end = () => {
+        req.emit(
+          "error",
+          Object.assign(new Error("Request timed out after 5000ms"), { code: "ETIMEDOUT" })
+        );
+      };
+      return req as unknown as ReturnType<typeof https.request>;
+    }) as typeof https.request);
+
+    const res = await request(app)
+      .post("/api/customers/subscription/sslcommerz/init")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({ plan: "247-standard", billingCycle: "monthly" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.mode).toBe("hosted_sandbox_fallback");
+    expect(res.body.gatewayUrl).toContain(
+      "https://voltops-frontend.vercel.app/payment/sslcommerz-gateway?"
+    );
+    expect(res.body.gatewayUrl).toContain("plan=PLAN_B");
     expect(res.body.tranId).toMatch(/^VOLT-/);
     httpsSpy.mockRestore();
   });
