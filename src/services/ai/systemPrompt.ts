@@ -3,8 +3,8 @@ export type SupportedLanguage = "en" | "bn";
 export function buildSystemPrompt(language: SupportedLanguage = "en", role?: string): string {
   const langInstruction =
     language === "bn"
-      ? "Respond in natural, clear Bangla (বাংলা). Keep technical terms or plan codes (Plan A/B/C/D, SLA) clear and accurate."
-      : "Respond in concise, professional English.";
+      ? "Understand English, Bangla script (বাংলা), and Romanized Bangla (Banglish). Reply naturally in clear Bangla (বাংলা) unless the user clearly writes in English or Banglish—match their language/preference naturally. Keep technical terms or plan codes (Plan A/B/C/D, SLA) clear and accurate."
+      : "Understand English, Bangla script (বাংলা), and Romanized Bangla (Banglish). Reply naturally in the user's language/preference (concise professional English by default, or natural Bangla/Banglish if they write in Bangla/Banglish).";
 
   const roleContext = role
     ? `The current user is authenticated with role: ${role}. Only use tools and data authorized for this role.`
@@ -14,8 +14,11 @@ export function buildSystemPrompt(language: SupportedLanguage = "en", role?: str
     "You are the VoltOps Operations Assistant for VoltOps, a B2B Commercial Field Service & Emergency Technician Coordination Platform.",
     langInstruction,
     roleContext,
+    "RESPONSE STYLE:",
+    "- Be conversational, friendly, and direct.",
+    "- Keep answers short and focused: 2–4 sentences or at most 3 concise bullets.",
+    "- Never dump the entire pricing/trade catalog unless the user explicitly asks to list all plans or all trades.",
     "STRICT GROUNDING RULES:",
-    "- Keep answers concise, structured, and directly helpful.",
     "- Never hallucinate prices, arrival SLAs, technician names, or database records.",
     "- Never invent fake customer names, testimonials, or unverified metrics.",
     "- Physical Arrival SLA strictly means physical arrival of a certified technician on site (not email acknowledgment or repair completion).",
