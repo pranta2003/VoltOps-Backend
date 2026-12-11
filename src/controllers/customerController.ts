@@ -328,6 +328,7 @@ interface PlanTierDef {
   coverageWindow: string;
   includedVisits: number;
   arrivalSlaMinutes: number | null;
+  priceBdt: number;
 }
 
 const TIER_PLAN_A: PlanTierDef = {
@@ -336,6 +337,7 @@ const TIER_PLAN_A: PlanTierDef = {
   coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
   includedVisits: 15,
   arrivalSlaMinutes: null,
+  priceBdt: 1200,
 };
 
 const TIER_PLAN_A_12HR: PlanTierDef = {
@@ -344,6 +346,7 @@ const TIER_PLAN_A_12HR: PlanTierDef = {
   coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
   includedVisits: 20,
   arrivalSlaMinutes: null,
+  priceBdt: 1800,
 };
 
 const TIER_PLAN_B: PlanTierDef = {
@@ -352,6 +355,7 @@ const TIER_PLAN_B: PlanTierDef = {
   coverageWindow: "24/7",
   includedVisits: 25,
   arrivalSlaMinutes: 40,
+  priceBdt: 2500,
 };
 
 const TIER_PLAN_C: PlanTierDef = {
@@ -360,6 +364,7 @@ const TIER_PLAN_C: PlanTierDef = {
   coverageWindow: "24/7",
   includedVisits: 30,
   arrivalSlaMinutes: 20,
+  priceBdt: 4000,
 };
 
 const TIER_PLAN_D: PlanTierDef = {
@@ -368,6 +373,7 @@ const TIER_PLAN_D: PlanTierDef = {
   coverageWindow: "Custom",
   includedVisits: 30,
   arrivalSlaMinutes: null,
+  priceBdt: 6000,
 };
 
 const PLAN_TIER_MAP: Record<string, PlanTierDef> = {
@@ -396,6 +402,132 @@ const PLAN_TIER_MAP: Record<string, PlanTierDef> = {
   plan_d: TIER_PLAN_D,
 };
 
+async function activateSubscriptionForUser(params: {
+  userId: string;
+  plan: string;
+  billingCycle?: string;
+  facilityName?: string;
+  address?: string;
+}) {
+  const { userId, plan, billingCycle, facilityName, address } = params;
+  const tierKey = plan.trim().toLowerCase();
+  const tierDef = PLAN_TIER_MAP[tierKey];
+  if (!tierDef) {
+    return {
+      errorStatus: 400 as const,
+      errorMessage: `Unsupported plan '${plan}'. Supported plans: 8hr, 12hr, 24hr, standard, priority, enterprise, custom.`,
+    };
+  }
+
+  let customer = await prisma.customerProfile.findUnique({
+    where: { userId },
+  });
+
+  if (!customer) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { name: true },
+    });
+    if (!user) {
+      return { errorStatus: 404 as const, errorMessage: "User not found." };
+    }
+    customer = await prisma.customerProfile.create({
+      data: {
+        userId,
+        companyName: facilityName?.trim() || `${user.name}'s Facility`,
+        contactPerson: user.name,
+        phone: "",
+        address: address?.trim() || "",
+        hub: "Dhaka",
+      },
+    });
+  } else if (facilityName?.trim() || address?.trim()) {
+    customer = await prisma.customerProfile.update({
+      where: { id: customer.id },
+      data: {
+        ...(facilityName?.trim() ? { companyName: facilityName.trim() } : {}),
+        ...(address?.trim() ? { address: address.trim() } : {}),
+      },
+    });
+  }
+
+  let coveragePlan = await prisma.coveragePlan.findUnique({
+    where: { code: tierDef.code },
+  });
+
+  if (!coveragePlan) {
+    coveragePlan = await prisma.coveragePlan.create({
+      data: {
+        code: tierDef.code,
+        name: tierDef.name,
+        coverageWindow: tierDef.coverageWindow,
+        includedVisits: tierDef.includedVisits,
+        arrivalSlaMinutes: tierDef.arrivalSlaMinutes,
+        isActive: true,
+      },
+    });
+  }
+
+  const now = new Date();
+  const periodEnd = new Date(now);
+  if (
+    billingCycle?.toLowerCase() === "annual" ||
+    billingCycle?.toLowerCase() === "yearly"
+  ) {
+    periodEnd.setFullYear(periodEnd.getFullYear() + 1);
+  } else {
+    periodEnd.setMonth(periodEnd.getMonth() + 1);
+  }
+
+  const includedVisits = tierDef.includedVisits;
+
+  const subscription = await prisma.$transaction(async (tx) => {
+    await tx.customerSubscription.updateMany({
+      where: {
+        customerId: customer!.id,
+        status: SubscriptionStatus.ACTIVE,
+      },
+      data: { status: SubscriptionStatus.CANCELLED },
+    });
+
+    return tx.customerSubscription.create({
+      data: {
+        customerId: customer!.id,
+        planId: coveragePlan!.id,
+        status: SubscriptionStatus.ACTIVE,
+        startDate: now,
+        renewalDate: periodEnd,
+        currentPeriodStart: now,
+        currentPeriodEnd: periodEnd,
+        ...(tierDef.code === "PLAN_D"
+          ? { customIncludedVisits: includedVisits }
+          : {}),
+        visitAllowance: {
+          create: {
+            periodStart: now,
+            periodEnd,
+            includedVisits,
+            consumedVisits: 0,
+            remainingVisits: includedVisits,
+          },
+        },
+      },
+      include: {
+        plan: true,
+        visitAllowance: true,
+      },
+    });
+  });
+
+  await deleteCache(`sub:${customer.id}`);
+
+  return {
+    customerId: customer.id,
+    companyName: customer.companyName,
+    subscription,
+  };
+}
+
 export async function activateCustomerSubscription(
   req: Request,
   res: Response,
@@ -407,6 +539,62 @@ export async function activateCustomerSubscription(
       typeof activateSubscriptionSchema
     >;
 
+    const result = await activateSubscriptionForUser({
+      userId,
+      plan,
+      billingCycle,
+      facilityName,
+      address,
+    });
+
+    if ("errorStatus" in result && result.errorStatus) {
+      return res.status(result.errorStatus).json({ error: result.errorMessage });
+    }
+
+    return res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export const initSslcommerzSchema = z.object({
+  plan: z.string().min(1, "plan is required"),
+  billingCycle: z.string().optional().default("monthly"),
+  facilityName: z.string().optional(),
+  facilityAddress: z.string().optional(),
+  contactPhone: z.string().optional(),
+});
+
+function getFrontendUrl(): string {
+  return (process.env.FRONTEND_URL || "http://localhost:3000").replace(/\/+$/, "");
+}
+
+function getSslcommerzBaseUrl(): string {
+  return process.env.SSLCOMMERZ_SANDBOX === "false"
+    ? "https://securepay.sslcommerz.com"
+    : "https://sandbox.sslcommerz.com";
+}
+
+export async function initSslcommerzSession(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim();
+    const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWD?.trim();
+    if (!storeId || !storePasswd) {
+      return res.status(400).json({
+        error: !storeId
+          ? "SSLCOMMERZ_STORE_ID is not configured."
+          : "SSLCOMMERZ_STORE_PASSWD is not configured.",
+      });
+    }
+
+    const userId = req.user!.userId;
+    const { plan, billingCycle, facilityName, facilityAddress, contactPhone } =
+      req.body as z.infer<typeof initSslcommerzSchema>;
+
     const tierKey = plan.trim().toLowerCase();
     const tierDef = PLAN_TIER_MAP[tierKey];
     if (!tierDef) {
@@ -415,114 +603,154 @@ export async function activateCustomerSubscription(
       });
     }
 
-    let customer = await prisma.customerProfile.findUnique({
-      where: { userId },
-    });
-
-    if (!customer) {
-      const user = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { name: true },
-      });
-      if (!user) {
-        return res.status(404).json({ error: "User not found." });
-      }
-      customer = await prisma.customerProfile.create({
-        data: {
-          userId,
-          companyName: facilityName?.trim() || `${user.name}'s Facility`,
-          contactPerson: user.name,
-          phone: "",
-          address: address?.trim() || "",
-          hub: "Dhaka",
-        },
-      });
-    } else if (facilityName?.trim() || address?.trim()) {
-      customer = await prisma.customerProfile.update({
-        where: { id: customer.id },
-        data: {
-          ...(facilityName?.trim() ? { companyName: facilityName.trim() } : {}),
-          ...(address?.trim() ? { address: address.trim() } : {}),
-        },
-      });
-    }
-
-    let coveragePlan = await prisma.coveragePlan.findUnique({
-      where: { code: tierDef.code },
-    });
-
-    if (!coveragePlan) {
-      coveragePlan = await prisma.coveragePlan.create({
-        data: {
-          code: tierDef.code,
-          name: tierDef.name,
-          coverageWindow: tierDef.coverageWindow,
-          includedVisits: tierDef.includedVisits,
-          arrivalSlaMinutes: tierDef.arrivalSlaMinutes,
-          isActive: true,
-        },
-      });
-    }
-
-    const now = new Date();
-    const periodEnd = new Date(now);
-    if (
+    const isAnnual =
       billingCycle?.toLowerCase() === "annual" ||
-      billingCycle?.toLowerCase() === "yearly"
-    ) {
-      periodEnd.setFullYear(periodEnd.getFullYear() + 1);
-    } else {
-      periodEnd.setMonth(periodEnd.getMonth() + 1);
-    }
+      billingCycle?.toLowerCase() === "yearly";
+    const baseAmount = isAnnual ? tierDef.priceBdt * 12 : tierDef.priceBdt;
+    const totalAmount = Math.round(baseAmount * 1.05);
 
-    const includedVisits = tierDef.includedVisits;
-
-    const subscription = await prisma.$transaction(async (tx) => {
-      await tx.customerSubscription.updateMany({
-        where: {
-          customerId: customer!.id,
-          status: SubscriptionStatus.ACTIVE,
-        },
-        data: { status: SubscriptionStatus.CANCELLED },
-      });
-
-      return tx.customerSubscription.create({
-        data: {
-          customerId: customer!.id,
-          planId: coveragePlan!.id,
-          status: SubscriptionStatus.ACTIVE,
-          startDate: now,
-          renewalDate: periodEnd,
-          currentPeriodStart: now,
-          currentPeriodEnd: periodEnd,
-          ...(tierDef.code === "PLAN_D"
-            ? { customIncludedVisits: includedVisits }
-            : {}),
-          visitAllowance: {
-            create: {
-              periodStart: now,
-              periodEnd,
-              includedVisits,
-              consumedVisits: 0,
-              remainingVisits: includedVisits,
-            },
-          },
-        },
-        include: {
-          plan: true,
-          visitAllowance: true,
-        },
-      });
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { name: true, email: true },
     });
 
-    await deleteCache(`sub:${customer.id}`);
+    const tranId = `VOLT-${Date.now()}-${userId.slice(-4)}`;
+    const backendBaseUrl = (
+      process.env.BACKEND_URL?.trim() || `${req.protocol}://${req.get("host")}`
+    ).replace(/\/+$/, "");
+
+    const successUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/success?tran_id=${encodeURIComponent(tranId)}&userId=${encodeURIComponent(userId)}&plan=${encodeURIComponent(plan)}&billingCycle=${encodeURIComponent(billingCycle || "monthly")}`;
+    const failUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/fail?tran_id=${encodeURIComponent(tranId)}&plan=${encodeURIComponent(plan)}`;
+    const cancelUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/cancel?tran_id=${encodeURIComponent(tranId)}&plan=${encodeURIComponent(plan)}`;
+
+    const form = new URLSearchParams({
+      store_id: storeId,
+      store_passwd: storePasswd,
+      total_amount: String(totalAmount),
+      currency: "BDT",
+      tran_id: tranId,
+      success_url: successUrl,
+      fail_url: failUrl,
+      cancel_url: cancelUrl,
+      cus_name: facilityName?.trim() || user?.name || "VoltOps Customer",
+      cus_email: user?.email || "customer@voltops.io",
+      cus_add1: facilityAddress?.trim() || "Dhaka, Bangladesh",
+      cus_city: "Dhaka",
+      cus_country: "Bangladesh",
+      cus_phone: contactPhone?.trim() || "01700000000",
+      shipping_method: "NO",
+      product_name: tierDef.name,
+      product_category: "Facility Maintenance",
+      product_profile: "non-physical-goods",
+    });
+
+    const sslResponse = await fetch(`${getSslcommerzBaseUrl()}/gwprocess/v4/api.php`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+
+    if (!sslResponse.ok) {
+      return res.status(502).json({
+        error: `SSLCommerz gateway returned HTTP ${sslResponse.status}.`,
+      });
+    }
+
+    const sslData = (await sslResponse.json()) as {
+      status?: string;
+      GatewayPageURL?: string;
+      failedreason?: string;
+    };
+
+    if (sslData.status !== "SUCCESS" || !sslData.GatewayPageURL) {
+      return res.status(502).json({
+        error: sslData.failedreason || "SSLCommerz failed to create payment session.",
+      });
+    }
 
     return res.status(200).json({
-      customerId: customer.id,
-      companyName: customer.companyName,
-      subscription,
+      gatewayUrl: sslData.GatewayPageURL,
+      tranId,
     });
   } catch (err) {
     next(err);
   }
+}
+
+export async function sslcommerzSuccess(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const tranId = String(req.query.tran_id || req.body?.tran_id || "");
+    const valId = String(req.query.val_id || req.body?.val_id || "");
+    const userId = String(req.query.userId || req.body?.userId || "");
+    const plan = String(req.query.plan || req.body?.plan || "");
+    const billingCycle = String(
+      req.query.billingCycle || req.body?.billingCycle || "monthly"
+    );
+    const frontendUrl = getFrontendUrl();
+
+    if (!userId || !plan) {
+      return res.redirect(
+        302,
+        `${frontendUrl}/checkout?plan=${encodeURIComponent(plan)}&payment=failed`
+      );
+    }
+
+    const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim();
+    const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWD?.trim();
+    if (valId && storeId && storePasswd) {
+      const validateUrl =
+        `${getSslcommerzBaseUrl()}/validator/api/validationserverAPI.php` +
+        `?val_id=${encodeURIComponent(valId)}&store_id=${encodeURIComponent(storeId)}&store_passwd=${encodeURIComponent(storePasswd)}&format=json`;
+      const valRes = await fetch(validateUrl).catch(() => null);
+      if (valRes && valRes.ok) {
+        const valData = (await valRes.json()) as { status?: string };
+        if (valData.status && !["VALID", "VALIDATED"].includes(valData.status)) {
+          return res.redirect(
+            302,
+            `${frontendUrl}/checkout?plan=${encodeURIComponent(plan)}&payment=failed`
+          );
+        }
+      }
+    }
+
+    const result = await activateSubscriptionForUser({
+      userId,
+      plan,
+      billingCycle,
+    });
+
+    if ("errorStatus" in result) {
+      return res.redirect(
+        302,
+        `${frontendUrl}/checkout?plan=${encodeURIComponent(plan)}&payment=failed`
+      );
+    }
+
+    return res.redirect(
+      302,
+      `${frontendUrl}/customer?payment=success&tran_id=${encodeURIComponent(tranId)}`
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function sslcommerzFail(req: Request, res: Response) {
+  const plan = String(req.query.plan || req.body?.plan || "");
+  return res.redirect(
+    302,
+    `${getFrontendUrl()}/checkout?plan=${encodeURIComponent(plan)}&payment=failed`
+  );
+}
+
+export async function sslcommerzCancel(req: Request, res: Response) {
+  const plan = String(req.query.plan || req.body?.plan || "");
+  return res.redirect(
+    302,
+    `${getFrontendUrl()}/checkout?plan=${encodeURIComponent(plan)}&payment=cancelled`
+  );
 }
