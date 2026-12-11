@@ -11,6 +11,7 @@ import leaveRoutes from "./leaveRoutes";
 import adminRoutes from "./adminRoutes";
 import notificationRoutes from "./notificationRoutes";
 import { invoiceRoutes, paymentRoutes } from "./billingRoutes";
+import chatRoutes from "./chatRoutes";
 
 const router = Router();
 
@@ -28,5 +29,6 @@ router.use("/admin", adminRoutes);
 router.use("/notifications", notificationRoutes);
 router.use("/invoices", invoiceRoutes);
 router.use("/payments", paymentRoutes);
+router.use("/chat", chatRoutes);
 
 export default router;
