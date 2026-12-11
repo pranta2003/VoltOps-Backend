@@ -7,7 +7,26 @@ const mockPrisma = vi.hoisted(() => {
     customerProfile: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
     },
+    coveragePlan: {
+      findUnique: vi.fn(),
+      create: vi.fn(),
+    },
+    customerSubscription: {
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
+    },
+    visitAllowance: {
+      findUnique: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      upsert: vi.fn(),
+    },
+    $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockPrisma)),
     customerAsset: {
       findMany: vi.fn(),
       count: vi.fn(),
@@ -90,4 +109,49 @@ describe("Track A — Customer Assets API", () => {
 
     expect(res.status).toBe(403);
   });
+
+  it.each([
+    { slug: "247-standard", expectedCode: "PLAN_B", expectedVisits: 25, paymentMethod: "bkash" },
+    { slug: "247-priority", expectedCode: "PLAN_C", expectedVisits: 30, paymentMethod: "NAGAD" },
+    { slug: "8hr-daily", expectedCode: "PLAN_A", expectedVisits: 15, paymentMethod: "sslcommerz" },
+    { slug: "custom-coverage", expectedCode: "PLAN_D", expectedVisits: 30, paymentMethod: "CARD" },
+  ])(
+    "activates subscription for plan slug '$slug' -> $expectedCode (201/200)",
+    async ({ slug, expectedCode, expectedVisits, paymentMethod }) => {
+      mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+      mockPrisma.coveragePlan.findUnique.mockResolvedValue({
+        id: `plan-${expectedCode}`,
+        code: expectedCode,
+        name: expectedCode,
+        coverageWindow: "24/7",
+        includedVisits: expectedVisits,
+        arrivalSlaMinutes: expectedCode === "PLAN_B" ? 40 : expectedCode === "PLAN_C" ? 20 : null,
+      });
+      mockPrisma.customerSubscription.updateMany.mockResolvedValue({ count: 0 });
+      mockPrisma.customerSubscription.create.mockResolvedValue({
+        id: "sub-1",
+        customerId: "cust-prof-1",
+        planId: `plan-${expectedCode}`,
+        status: "ACTIVE",
+        plan: { code: expectedCode },
+      });
+      mockPrisma.visitAllowance.upsert.mockResolvedValue({
+        id: "va-1",
+        customerId: "cust-prof-1",
+        totalVisits: expectedVisits,
+        usedVisits: 0,
+      });
+
+      const res = await request(app)
+        .post("/api/customers/subscription/activate")
+        .set("Authorization", `Bearer ${customerToken}`)
+        .send({ plan: slug, paymentMethod });
+
+      expect([200, 201]).toContain(res.status);
+      expect(mockPrisma.coveragePlan.findUnique).toHaveBeenCalledWith({
+        where: { code: expectedCode },
+      });
+      expect(mockPrisma.customerSubscription.create).toHaveBeenCalled();
+    }
+  );
 });
