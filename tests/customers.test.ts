@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import request from "supertest";
+import https from "https";
+import { EventEmitter } from "events";
 
 const mockPrisma = vi.hoisted(() => {
   process.env.JWT_SECRET = "test-secret-key-for-vitest";
@@ -166,13 +168,31 @@ describe("Track A — Customer Assets API", () => {
       email: "cust1@test.com",
     });
 
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        status: "SUCCESS",
-        GatewayPageURL: "https://sandbox.sslcommerz.com/EasyCheckOut/test-session",
-      }),
-    } as Response);
+    const httpsSpy = vi.spyOn(https, "request").mockImplementation(((_opts: unknown, cb?: (res: unknown) => void) => {
+      const req = new EventEmitter() as EventEmitter & {
+        write: () => void;
+        end: () => void;
+        destroy: () => void;
+      };
+      req.write = vi.fn();
+      req.destroy = vi.fn();
+      req.end = () => {
+        const res = new EventEmitter() as EventEmitter & { statusCode: number };
+        res.statusCode = 200;
+        if (cb) cb(res);
+        res.emit(
+          "data",
+          Buffer.from(
+            JSON.stringify({
+              status: "SUCCESS",
+              GatewayPageURL: "https://sandbox.sslcommerz.com/EasyCheckOut/test-session",
+            })
+          )
+        );
+        res.emit("end");
+      };
+      return req as unknown as ReturnType<typeof https.request>;
+    }) as typeof https.request);
 
     const res = await request(app)
       .post("/api/customers/subscription/sslcommerz/init")
@@ -184,7 +204,7 @@ describe("Track A — Customer Assets API", () => {
       "https://sandbox.sslcommerz.com/EasyCheckOut/test-session"
     );
     expect(res.body.tranId).toMatch(/^VOLT-/);
-    fetchSpy.mockRestore();
+    httpsSpy.mockRestore();
   });
 
   it("activates subscription and redirects 302 to /customer on SSLCommerz success callback", async () => {
