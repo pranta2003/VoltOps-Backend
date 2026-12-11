@@ -11,6 +11,8 @@ export interface ChatTraceRecord {
   toolsCalled: string[];
   cacheHit: boolean;
   latencyMs: number;
+  geminiConfigured: boolean;
+  fallbackReason?: string;
 }
 
 const MAX_TRACES = 200;
@@ -50,6 +52,7 @@ export function getChatMetrics() {
   }, {});
 
   return {
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     totalRequests,
     cacheHits,
     cacheHitRate: totalRequests > 0 ? Number((cacheHits / totalRequests).toFixed(3)) : 0,
