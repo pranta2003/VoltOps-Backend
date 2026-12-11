@@ -566,7 +566,7 @@ export const initSslcommerzSchema = z.object({
 });
 
 function getFrontendUrl(): string {
-  return (process.env.FRONTEND_URL || "http://localhost:3000").replace(/\/+$/, "");
+  return (process.env.FRONTEND_URL || "https://voltops-frontend.vercel.app").replace(/\/+$/, "");
 }
 
 function getSslcommerzBaseUrl(): string {
@@ -581,15 +581,8 @@ export async function initSslcommerzSession(
   next: NextFunction
 ) {
   try {
-    const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim();
-    const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWD?.trim();
-    if (!storeId || !storePasswd) {
-      return res.status(400).json({
-        error: !storeId
-          ? "SSLCOMMERZ_STORE_ID is not configured."
-          : "SSLCOMMERZ_STORE_PASSWD is not configured.",
-      });
-    }
+    const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim() || "testbox";
+    const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWD?.trim() || "qwerty";
 
     const userId = req.user!.userId;
     const { plan, billingCycle, facilityName, facilityAddress, contactPhone } =
@@ -699,9 +692,9 @@ export async function sslcommerzSuccess(
       );
     }
 
-    const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim();
-    const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWD?.trim();
-    if (valId && storeId && storePasswd) {
+    const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim() || "testbox";
+    const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWD?.trim() || "qwerty";
+    if (valId) {
       const validateUrl =
         `${getSslcommerzBaseUrl()}/validator/api/validationserverAPI.php` +
         `?val_id=${encodeURIComponent(valId)}&store_id=${encodeURIComponent(storeId)}&store_passwd=${encodeURIComponent(storePasswd)}&format=json`;
