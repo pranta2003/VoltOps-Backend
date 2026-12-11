@@ -101,4 +101,64 @@ describe("VoltOps AI Support Agent Evals", () => {
     expect(res.reply).toContain("PLAN_C");
     expect(res.reply).toContain("SR-1042");
   });
+
+  it("Concise fallback eval: greetings and Banglish open-ended queries return brief prompt when GEMINI_API_KEY is unset", async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+
+    try {
+      const helloRes = await runChatAgent({
+        message: "hello",
+        language: "en",
+        role: "GUEST",
+      });
+      expect(helloRes.route).toBe("rag_tools");
+      expect(helloRes.reply.length).toBeLessThan(240);
+      expect(helloRes.reply).toContain("active plan");
+
+      const banglishRes = await runChatAgent({
+        message: "ar kichu jiggas kora jabe na ?",
+        language: "en",
+        role: "GUEST",
+      });
+      expect(banglishRes.route).toBe("rag_tools");
+      expect(banglishRes.reply.length).toBeLessThan(240);
+    } finally {
+      if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+    }
+  });
+
+  it("Gemini agent routing eval: uses gemini_agent and falls back to gemini-2.0-flash on 404", async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("model not found", { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Hi! You can ask about Plan A-D, SLAs, or your work orders." }] } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    try {
+      const res = await runChatAgent({
+        message: "ar kichu jiggas kora jabe na ?",
+        language: "en",
+        role: "GUEST",
+      });
+
+      expect(res.route).toBe("gemini_agent");
+      expect(res.reply).toContain("Plan A-D");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(String(fetchMock.mock.calls[0][0])).toContain("gemini-2.5-flash");
+      expect(String(fetchMock.mock.calls[1][0])).toContain("gemini-2.0-flash");
+    } finally {
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+    }
+  });
 });

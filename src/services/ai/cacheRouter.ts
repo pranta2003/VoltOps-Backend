@@ -77,18 +77,24 @@ function formatToolResultsForReply(results: ToolResult[], language: SupportedLan
     : `\n\nLive Account Data:\n${lines.join("\n")}`;
 }
 
+const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"] as const;
+
+interface GeminiCallResult {
+  text: string | null;
+  fallbackReason?: string;
+}
+
 async function callGemini(
   systemPrompt: string,
   userMessage: string,
   ragContext: string,
   toolContext: string,
   history: ChatHistoryItem[] = []
-): Promise<string | null> {
+): Promise<GeminiCallResult> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-
-  const model = "gemini-2.5-flash";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  if (!apiKey) {
+    return { text: null, fallbackReason: "GEMINI_API_KEY not configured" };
+  }
 
   const contents = [
     ...history.slice(-6).map((h) => ({
@@ -110,29 +116,74 @@ async function callGemini(
     },
   ];
 
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents,
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 512,
-        },
-      }),
-    });
+  let lastReason = "Unknown Gemini error";
 
-    if (!response.ok) return null;
-    const json = (await response.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    return text || null;
-  } catch {
-    return null;
+  for (const model of GEMINI_MODELS) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens: 512,
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => "");
+        lastReason = `${model} HTTP ${response.status}${errBody ? `: ${errBody.slice(0, 200)}` : ""}`;
+        if (response.status === 404 || /not found|unsupported/i.test(errBody)) {
+          continue;
+        }
+        return { text: null, fallbackReason: lastReason };
+      }
+
+      const json = (await response.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) {
+        return { text };
+      }
+      lastReason = `${model} returned empty candidate text`;
+      return { text: null, fallbackReason: lastReason };
+    } catch (err) {
+      lastReason = `${model} network/error: ${err instanceof Error ? err.message : String(err)}`;
+      return { text: null, fallbackReason: lastReason };
+    }
   }
+
+  return { text: null, fallbackReason: lastReason };
+}
+
+function buildConciseFallbackReply(
+  message: string,
+  language: SupportedLanguage,
+  ragChunks: ReturnType<typeof retrieveRagChunks>,
+  toolContext: string
+): string {
+  const isGreetingOrOpenEnded =
+    /^(hi|hello|hey|assalamu|salam|kemon|ki obostha|help|ar kichu|aro kichu)/i.test(message.trim()) ||
+    ragChunks.length === 0;
+
+  if (isGreetingOrOpenEnded && !toolContext) {
+    return language === "bn"
+      ? "হ্যালো! আমি আপনার অ্যাক্টিভ প্ল্যান ও ভিজিট, ওয়ার্ক অর্ডার ট্র্যাকিং, ব্রেকডাউন রিপোর্ট, বা SLA প্ল্যান তুলনায় সাহায্য করতে পারি। আপনি কোনটি জানতে চান?"
+      : "Hi! I can help you check your active plan and visits, track a work order, report a breakdown, or compare SLA plans. What would you like to check?";
+  }
+
+  const bestSnippet = ragChunks[0]
+    ? language === "bn"
+      ? ragChunks[0].contentBn
+      : ragChunks[0].content
+    : "";
+
+  return [bestSnippet, toolContext].filter(Boolean).join("");
 }
 
 export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResponse> {
@@ -140,6 +191,7 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
   const traceId = createTraceId();
   const language: SupportedLanguage = req.language === "bn" ? "bn" : "en";
 
+  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
   const guardrail = checkInputGuardrail(req.message);
   if (!guardrail.allowed) {
     const blockedReply =
@@ -153,6 +205,7 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
       toolsCalled: [],
       cacheHit: false,
       latencyMs: Date.now() - start,
+      geminiConfigured,
     });
     return {
       reply: blockedReply,
@@ -178,6 +231,7 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
         toolsCalled: [],
         cacheHit: true,
         latencyMs: Date.now() - start,
+        geminiConfigured,
       });
       return {
         reply: cached.reply,
@@ -204,20 +258,11 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
   const toolContext = formatToolResultsForReply(toolResults, language);
 
   const systemPrompt = buildSystemPrompt(language, req.role === "GUEST" ? undefined : req.role);
-  const geminiReply = await callGemini(systemPrompt, req.message, ragContext, toolContext, req.history);
+  const geminiResult = await callGemini(systemPrompt, req.message, ragContext, toolContext, req.history);
 
-  let route: ChatRouteType = geminiReply ? "gemini_agent" : "rag_tools";
-  let rawReply =
-    geminiReply ||
-    [
-      ragContext ||
-        (language === "bn"
-          ? "VoltOps কভারেজ প্ল্যান (Plan A/B/C/D), SLA, বা সার্ভিস রিকোয়েস্ট সম্পর্কে জানতে প্রশ্ন করুন।"
-          : "Ask me about VoltOps coverage plans (Plan A/B/C/D), physical arrival SLAs, supported trades, or your service requests."),
-      toolContext,
-    ]
-      .filter(Boolean)
-      .join("");
+  const route: ChatRouteType = geminiResult.text ? "gemini_agent" : "rag_tools";
+  const rawReply =
+    geminiResult.text || buildConciseFallbackReply(req.message, language, ragChunks, toolContext);
 
   const reply = sanitizeOutput(rawReply);
 
@@ -235,6 +280,8 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
     toolsCalled: toolsUsed,
     cacheHit: false,
     latencyMs: Date.now() - start,
+    geminiConfigured,
+    ...(geminiResult.fallbackReason ? { fallbackReason: geminiResult.fallbackReason } : {}),
   });
 
   return {
