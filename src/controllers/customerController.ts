@@ -304,101 +304,96 @@ export async function updateCustomerAsset(
   }
 }
 
+const ALLOWED_PAYMENT_METHODS = ["BKASH", "NAGAD", "SSLCOMMERZ", "CARD"] as const;
+
 export const activateSubscriptionSchema = z.object({
   plan: z.string().min(1, "plan is required"),
   billingCycle: z.string().optional().default("monthly"),
+  paymentMethod: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v.trim().toUpperCase() : undefined))
+    .refine(
+      (v) => !v || (ALLOWED_PAYMENT_METHODS as readonly string[]).includes(v),
+      "Unsupported paymentMethod. Supported: BKASH, NAGAD, SSLCOMMERZ, CARD."
+    ),
   transactionId: z.string().optional(),
   facilityName: z.string().optional(),
   address: z.string().optional(),
 });
 
-const PLAN_TIER_MAP: Record<
-  string,
-  {
-    code: string;
-    name: string;
-    coverageWindow: string;
-    includedVisits: number;
-    arrivalSlaMinutes: number | null;
-  }
-> = {
-  "8hr": {
-    code: "PLAN_A",
-    name: "Plan A — Standard",
-    coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
-    includedVisits: 15,
-    arrivalSlaMinutes: null,
-  },
-  plan_a: {
-    code: "PLAN_A",
-    name: "Plan A — Standard",
-    coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
-    includedVisits: 5,
-    arrivalSlaMinutes: null,
-  },
-  standard: {
-    code: "PLAN_A",
-    name: "Plan A — Standard",
-    coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
-    includedVisits: 15,
-    arrivalSlaMinutes: null,
-  },
-  "12hr": {
-    code: "PLAN_B",
-    name: "Plan B — Priority",
-    coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
-    includedVisits: 10,
-    arrivalSlaMinutes: 40,
-  },
-  plan_b: {
-    code: "PLAN_B",
-    name: "Plan B — Priority",
-    coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
-    includedVisits: 10,
-    arrivalSlaMinutes: 40,
-  },
-  priority: {
-    code: "PLAN_B",
-    name: "Plan B — Priority",
-    coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
-    includedVisits: 10,
-    arrivalSlaMinutes: 40,
-  },
-  "24hr": {
-    code: "PLAN_C",
-    name: "Plan C — Enterprise 24/7",
-    coverageWindow: "24/7",
-    includedVisits: 15,
-    arrivalSlaMinutes: 20,
-  },
-  plan_c: {
-    code: "PLAN_C",
-    name: "Plan C — Enterprise 24/7",
-    coverageWindow: "24/7",
-    includedVisits: 15,
-    arrivalSlaMinutes: 20,
-  },
-  enterprise: {
-    code: "PLAN_C",
-    name: "Plan C — Enterprise 24/7",
-    coverageWindow: "24/7",
-    includedVisits: 15,
-    arrivalSlaMinutes: 20,
-  },
-  plan_d: {
-    code: "PLAN_D",
-    name: "Plan D — Custom SLA",
-    coverageWindow: "Custom",
-    includedVisits: 15,
-    arrivalSlaMinutes: null,
-  },
-  custom: {
-    code: "PLAN_D",
-    name: "Plan D — Custom SLA",
-    coverageWindow: "Custom",
-    includedVisits: 15,
-    arrivalSlaMinutes: null,
-  },
+interface PlanTierDef {
+  code: string;
+  name: string;
+  coverageWindow: string;
+  includedVisits: number;
+  arrivalSlaMinutes: number | null;
+}
+
+const TIER_PLAN_A: PlanTierDef = {
+  code: "PLAN_A",
+  name: "Plan A — 8-Hour Daily",
+  coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
+  includedVisits: 15,
+  arrivalSlaMinutes: null,
+};
+
+const TIER_PLAN_A_12HR: PlanTierDef = {
+  code: "PLAN_A",
+  name: "Plan A — 12-Hour Coverage",
+  coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
+  includedVisits: 20,
+  arrivalSlaMinutes: null,
+};
+
+const TIER_PLAN_B: PlanTierDef = {
+  code: "PLAN_B",
+  name: "Plan B — 24/7 Standard",
+  coverageWindow: "24/7",
+  includedVisits: 25,
+  arrivalSlaMinutes: 40,
+};
+
+const TIER_PLAN_C: PlanTierDef = {
+  code: "PLAN_C",
+  name: "Plan C — 24/7 Priority",
+  coverageWindow: "24/7",
+  includedVisits: 30,
+  arrivalSlaMinutes: 20,
+};
+
+const TIER_PLAN_D: PlanTierDef = {
+  code: "PLAN_D",
+  name: "Plan D — Custom Coverage",
+  coverageWindow: "Custom",
+  includedVisits: 30,
+  arrivalSlaMinutes: null,
+};
+
+const PLAN_TIER_MAP: Record<string, PlanTierDef> = {
+  "8hr": TIER_PLAN_A,
+  "8hr-daily": TIER_PLAN_A,
+  "8-hour-daily": TIER_PLAN_A,
+  "plan-a": TIER_PLAN_A,
+  plan_a: TIER_PLAN_A,
+  "12hr": TIER_PLAN_A_12HR,
+  "12hr-standard": TIER_PLAN_A_12HR,
+  "24hr": TIER_PLAN_B,
+  standard: TIER_PLAN_B,
+  "247-standard": TIER_PLAN_B,
+  "24-7-standard": TIER_PLAN_B,
+  "plan-b": TIER_PLAN_B,
+  plan_b: TIER_PLAN_B,
+  priority: TIER_PLAN_C,
+  "247-priority": TIER_PLAN_C,
+  "24-7-priority": TIER_PLAN_C,
+  "plan-c": TIER_PLAN_C,
+  plan_c: TIER_PLAN_C,
+  enterprise: TIER_PLAN_D,
+  custom: TIER_PLAN_D,
+  "custom-coverage": TIER_PLAN_D,
+  "plan-d": TIER_PLAN_D,
+  plan_d: TIER_PLAN_D,
 };
 
 export async function activateCustomerSubscription(
