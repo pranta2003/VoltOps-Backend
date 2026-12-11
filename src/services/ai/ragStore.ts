@@ -178,11 +178,20 @@ function tokenize(text: string): string[] {
     .filter((t) => t.length > 1);
 }
 
+const EXPLICIT_TRADE_REGEX =
+  /\b(trade|trades|category|categories|electrical|hvac|cctv|plumbing|it|network|maintenance|service|services)\b/i;
+
 export function retrieveRagChunks(query: string, topK = 3): RagChunk[] {
   const tokens = tokenize(query);
-  if (tokens.length === 0) return KNOWLEDGE_BASE.slice(0, topK);
+  if (tokens.length === 0) return [];
+
+  const hasExplicitTradeKeyword = EXPLICIT_TRADE_REGEX.test(query);
 
   const scored = KNOWLEDGE_BASE.map((chunk) => {
+    if (chunk.id === "supported-trades" && !hasExplicitTradeKeyword) {
+      return { chunk, score: 0 };
+    }
+
     let score = 0;
     const haystack = `${chunk.title} ${chunk.content} ${chunk.keywords.join(" ")}`.toLowerCase();
 
