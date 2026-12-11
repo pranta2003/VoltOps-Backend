@@ -26,6 +26,9 @@ const mockPrisma = vi.hoisted(() => {
       update: vi.fn(),
       upsert: vi.fn(),
     },
+    user: {
+      findUnique: vi.fn(),
+    },
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockPrisma)),
     customerAsset: {
       findMany: vi.fn(),
@@ -154,4 +157,68 @@ describe("Track A — Customer Assets API", () => {
       expect(mockPrisma.customerSubscription.create).toHaveBeenCalled();
     }
   );
+
+  it("initiates SSLCommerz v4 sandbox session and returns GatewayPageURL", async () => {
+    process.env.SSLCOMMERZ_STORE_ID = "test_store";
+    process.env.SSLCOMMERZ_STORE_PASSWD = "test_pass";
+    mockPrisma.user.findUnique.mockResolvedValue({
+      name: "Test User",
+      email: "cust1@test.com",
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        status: "SUCCESS",
+        GatewayPageURL: "https://sandbox.sslcommerz.com/EasyCheckOut/test-session",
+      }),
+    } as Response);
+
+    const res = await request(app)
+      .post("/api/customers/subscription/sslcommerz/init")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({ plan: "247-standard", billingCycle: "monthly" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.gatewayUrl).toBe(
+      "https://sandbox.sslcommerz.com/EasyCheckOut/test-session"
+    );
+    expect(res.body.tranId).toMatch(/^VOLT-/);
+    fetchSpy.mockRestore();
+  });
+
+  it("activates subscription and redirects 302 to /customer on SSLCommerz success callback", async () => {
+    process.env.FRONTEND_URL = "https://voltops.vercel.app";
+    mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+    mockPrisma.coveragePlan.findUnique.mockResolvedValue({
+      id: "plan-PLAN_B",
+      code: "PLAN_B",
+      name: "Plan B — 24/7 Standard",
+      coverageWindow: "24/7",
+      includedVisits: 25,
+      arrivalSlaMinutes: 40,
+    });
+    mockPrisma.customerSubscription.updateMany.mockResolvedValue({ count: 0 });
+    mockPrisma.customerSubscription.create.mockResolvedValue({
+      id: "sub-ssl-1",
+      customerId: "cust-prof-1",
+      planId: "plan-PLAN_B",
+      status: "ACTIVE",
+    });
+
+    const res = await request(app)
+      .post("/api/customers/subscription/sslcommerz/success")
+      .query({
+        tran_id: "VOLT-12345-st-1",
+        userId: "user-cust-1",
+        plan: "247-standard",
+        billingCycle: "monthly",
+      });
+
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(
+      "https://voltops.vercel.app/customer?payment=success&tran_id=VOLT-12345-st-1"
+    );
+    expect(mockPrisma.customerSubscription.create).toHaveBeenCalled();
+  });
 });

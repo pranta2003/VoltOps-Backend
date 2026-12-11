@@ -6,6 +6,11 @@ import {
   getCustomerSubscription,
   activateCustomerSubscription,
   activateSubscriptionSchema,
+  initSslcommerzSession,
+  initSslcommerzSchema,
+  sslcommerzSuccess,
+  sslcommerzFail,
+  sslcommerzCancel,
   getCustomerAssets,
   createCustomerAsset,
   updateCustomerAsset,
@@ -29,6 +34,23 @@ router.post(
   validate({ body: activateSubscriptionSchema }),
   activateCustomerSubscription
 );
+
+router.post(
+  "/subscription/sslcommerz/init",
+  requireAuth,
+  authorize("CUSTOMER"),
+  validate({ body: initSslcommerzSchema }),
+  initSslcommerzSession
+);
+
+router.post("/subscription/sslcommerz/success", sslcommerzSuccess);
+router.get("/subscription/sslcommerz/success", sslcommerzSuccess);
+
+router.post("/subscription/sslcommerz/fail", sslcommerzFail);
+router.get("/subscription/sslcommerz/fail", sslcommerzFail);
+
+router.post("/subscription/sslcommerz/cancel", sslcommerzCancel);
+router.get("/subscription/sslcommerz/cancel", sslcommerzCancel);
 
 router.get(
   "/assets",
