@@ -124,10 +124,15 @@ export async function listNotifications(
 
         for (const wo of workOrders) {
           const statusLabel = formatStatusLabel(wo.status);
+          const hasExtraParts =
+            wo.status === "COMPLETED" && (wo.extraPartsCost ?? 0) > 0;
+          const title = hasExtraParts
+            ? `Work Order ${wo.orderNumber} Completed — Extra part needed (${wo.extraPartsDescription || "Extra parts"}): ৳${wo.extraPartsCost} due`
+            : `Work Order ${wo.orderNumber} ${statusLabel}`;
           derived.push({
             id: `wo-${wo.id}-${wo.status}`,
             userId,
-            title: `Work Order ${wo.orderNumber} ${statusLabel}`,
+            title,
             message: `${wo.category} (${wo.priority}) — ${statusLabel}`,
             type: "WORK_ORDER",
             read: false,
@@ -136,6 +141,7 @@ export async function listNotifications(
               workOrderId: wo.id,
               orderNumber: wo.orderNumber,
               status: wo.status,
+              extraPartsCost: wo.extraPartsCost,
             },
           });
         }
@@ -155,10 +161,15 @@ export async function listNotifications(
 
         for (const wo of workOrders) {
           const statusLabel = formatStatusLabel(wo.status);
+          const hasExtraParts =
+            wo.status === "COMPLETED" && (wo.extraPartsCost ?? 0) > 0;
+          const title = hasExtraParts
+            ? `Work Order ${wo.orderNumber} Completed — Extra part needed (${wo.extraPartsDescription || "Extra parts"}): ৳${wo.extraPartsCost} due`
+            : `Work Order ${wo.orderNumber} ${statusLabel}`;
           derived.push({
             id: `wo-${wo.id}-${wo.status}`,
             userId,
-            title: `Work Order ${wo.orderNumber} ${statusLabel}`,
+            title,
             message: `${wo.category} (${wo.priority}) — ${statusLabel}`,
             type: "WORK_ORDER",
             read: false,
@@ -167,6 +178,7 @@ export async function listNotifications(
               workOrderId: wo.id,
               orderNumber: wo.orderNumber,
               status: wo.status,
+              extraPartsCost: wo.extraPartsCost,
             },
           });
         }
@@ -179,10 +191,17 @@ export async function listNotifications(
 
       for (const wo of workOrders) {
         const statusLabel = formatStatusLabel(wo.status);
+        const hasExtraParts =
+          role === Role.ADMIN &&
+          wo.status === "COMPLETED" &&
+          (wo.extraPartsCost ?? 0) > 0;
+        const title = hasExtraParts
+          ? `Extra parts charge ৳${wo.extraPartsCost} billed on ${wo.orderNumber}`
+          : `Work Order ${wo.orderNumber} ${statusLabel}`;
         derived.push({
           id: `wo-${wo.id}-${wo.status}`,
           userId,
-          title: `Work Order ${wo.orderNumber} ${statusLabel}`,
+          title,
           message: `${wo.category} (${wo.priority}) — ${statusLabel}`,
           type: "WORK_ORDER",
           read: false,
@@ -191,6 +210,7 @@ export async function listNotifications(
             workOrderId: wo.id,
             orderNumber: wo.orderNumber,
             status: wo.status,
+            extraPartsCost: wo.extraPartsCost,
           },
         });
       }
