@@ -9,6 +9,7 @@ const { mockPrisma } = vi.hoisted(() => {
     mockPrisma: {
     user: {
       findUnique: vi.fn(),
+      findFirst: vi.fn(),
       findMany: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
@@ -165,14 +166,15 @@ describe("Technician Passport, Leave Attachments & Staff Reports API", () => {
   });
 
   it("POST /api/reports, GET /api/reports, and PATCH /api/reports/:id/action with deactivateTarget", async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({
-      id: "u-tech-1",
-      role: "TECHNICIAN",
+    mockPrisma.user.findFirst.mockResolvedValue({
+      id: "u-disp-1",
     });
     mockPrisma.staffReport.create.mockResolvedValue({
       id: "rep-1",
       reporterId: "u-cust-1",
-      targetUserId: "u-tech-1",
+      targetUserId: "u-disp-1",
+      targetName: "Dispatcher A",
+      targetRole: "DISPATCHER",
       status: "OPEN",
     });
 
@@ -181,9 +183,8 @@ describe("Technician Passport, Leave Attachments & Staff Reports API", () => {
       .post("/api/reports")
       .set("Authorization", `Bearer ${custToken}`)
       .send({
-        targetUserId: "u-tech-1",
-        category: "MISCONDUCT",
-        description: "Late arrival without notice",
+        targetName: "Dispatcher A",
+        description: "Delayed dispatch response",
       });
     expect(createRes.status).toBe(201);
 
@@ -192,17 +193,17 @@ describe("Technician Passport, Leave Attachments & Staff Reports API", () => {
         id: "rep-1",
         reporterId: "u-cust-1",
         reporterRole: "CUSTOMER",
-        targetUserId: "u-tech-1",
-        targetRole: "TECHNICIAN",
-        category: "MISCONDUCT",
-        description: "Late arrival without notice",
+        targetUserId: "u-disp-1",
+        targetName: "Dispatcher A",
+        targetRole: "DISPATCHER",
+        description: "Delayed dispatch response",
         status: "OPEN",
         createdAt: new Date(),
       },
     ]);
     mockPrisma.user.findMany.mockResolvedValue([
-      { id: "u-cust-1", name: "Customer A", email: "c@v.io", role: "CUSTOMER", isActive: true },
-      { id: "u-tech-1", name: "Tech A", email: "t@v.io", role: "TECHNICIAN", isActive: true },
+      { id: "u-cust-1", name: "Customer A", isActive: true },
+      { id: "u-disp-1", name: "Dispatcher A", isActive: true },
     ]);
 
     const adminToken = signToken("u-admin-1", "ADMIN");
@@ -210,13 +211,13 @@ describe("Technician Passport, Leave Attachments & Staff Reports API", () => {
       .get("/api/reports")
       .set("Authorization", `Bearer ${adminToken}`);
     expect(listRes.status).toBe(200);
-    expect(listRes.body.data[0].targetName).toBe("Tech A");
+    expect(listRes.body.data[0].targetName).toBe("Dispatcher A");
 
     mockPrisma.staffReport.findUnique.mockResolvedValue({
       id: "rep-1",
-      targetUserId: "u-tech-1",
+      targetUserId: "u-disp-1",
     });
-    mockPrisma.user.update.mockResolvedValue({ id: "u-tech-1", isActive: false });
+    mockPrisma.user.update.mockResolvedValue({ id: "u-disp-1", isActive: false });
     mockPrisma.staffReport.update.mockResolvedValue({
       id: "rep-1",
       status: "RESOLVED",
@@ -233,7 +234,7 @@ describe("Technician Passport, Leave Attachments & Staff Reports API", () => {
       });
     expect(actionRes.status).toBe(200);
     expect(mockPrisma.user.update).toHaveBeenCalledWith({
-      where: { id: "u-tech-1" },
+      where: { id: "u-disp-1" },
       data: { isActive: false },
     });
   });

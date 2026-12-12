@@ -721,9 +721,10 @@ model StaffReport {
   id           String   @id @default(cuid())
   reporterId   String
   reporterRole Role
-  targetUserId String
+  targetUserId String?
+  targetName   String   @default("")
   targetRole   Role
-  category     String
+  category     String   @default("CONDUCT")
   description  String
   status       String   @default("OPEN")
   adminAction  String?

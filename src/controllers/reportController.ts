@@ -4,9 +4,10 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma";
 
 const createReportSchema = z.object({
-  targetUserId: z.string().min(1),
-  category: z.string().trim().min(2).max(100),
-  description: z.string().trim().min(5).max(2000),
+  targetName: z.string().trim().min(1, "Target name is required.").max(120),
+  targetRole: z.enum(["CUSTOMER", "DISPATCHER", "TECHNICIAN"]).optional(),
+  category: z.string().trim().min(1).max(100).optional().default("CONDUCT"),
+  description: z.string().trim().min(1, "Description is required.").max(2000),
 });
 
 const actionReportSchema = z.object({
@@ -27,36 +28,47 @@ export async function createStaffReport(
     const parsed = createReportSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
-        error: "Invalid report payload",
+        error: parsed.error.errors[0]?.message || "Invalid report payload",
         details: parsed.error.flatten(),
       });
     }
 
-    const { targetUserId, category, description } = parsed.data;
-    const targetUser = await prisma.user.findUnique({
-      where: { id: targetUserId },
-      select: { id: true, role: true },
+    const { targetName, category, description } = parsed.data;
+    const reporterRole = req.user!.role as Role;
+
+    let resolvedTargetRole: Role;
+    if (reporterRole === Role.CUSTOMER || reporterRole === Role.TECHNICIAN) {
+      resolvedTargetRole = Role.DISPATCHER;
+    } else if (reporterRole === Role.DISPATCHER) {
+      if (
+        parsed.data.targetRole !== "CUSTOMER" &&
+        parsed.data.targetRole !== "TECHNICIAN"
+      ) {
+        return res.status(400).json({
+          error: "Dispatcher reports must target either CUSTOMER or TECHNICIAN.",
+        });
+      }
+      resolvedTargetRole = parsed.data.targetRole as Role;
+    } else {
+      return res.status(403).json({ error: "Not authorized to submit reports." });
+    }
+
+    // Automatically look up targetUserId by case-insensitive User.name match
+    const matchedUser = await prisma.user.findFirst({
+      where: {
+        name: { equals: targetName, mode: "insensitive" },
+        role: resolvedTargetRole,
+      },
+      select: { id: true },
     });
-
-    if (!targetUser) {
-      return res.status(404).json({ error: "Target user not found." });
-    }
-
-    if (
-      targetUser.role !== Role.DISPATCHER &&
-      targetUser.role !== Role.TECHNICIAN
-    ) {
-      return res.status(400).json({
-        error: "Reports can only be submitted against a DISPATCHER or TECHNICIAN.",
-      });
-    }
 
     const report = await prisma.staffReport.create({
       data: {
         reporterId: req.user!.userId,
-        reporterRole: req.user!.role as Role,
-        targetUserId: targetUser.id,
-        targetRole: targetUser.role,
+        reporterRole,
+        targetUserId: matchedUser?.id ?? null,
+        targetName,
+        targetRole: resolvedTargetRole,
         category,
         description,
         status: "OPEN",
@@ -83,33 +95,41 @@ export async function listStaffReports(
     });
 
     const userIds = Array.from(
-      new Set(reports.flatMap((r) => [r.reporterId, r.targetUserId]))
+      new Set(
+        reports
+          .flatMap((r) => [r.reporterId, r.targetUserId])
+          .filter((id): id is string => Boolean(id))
+      )
     );
 
     const users =
       userIds.length > 0
         ? await prisma.user.findMany({
             where: { id: { in: userIds } },
-            select: { id: true, name: true, email: true, role: true, isActive: true },
+            select: { id: true, name: true, isActive: true },
           })
         : [];
 
     const userMap = new Map(users.map((u) => [u.id, u]));
 
-    const enriched = reports.map((r) => {
+    const data = reports.map((r) => {
       const reporter = userMap.get(r.reporterId);
-      const target = userMap.get(r.targetUserId);
+      const target = r.targetUserId ? userMap.get(r.targetUserId) : undefined;
       return {
-        ...r,
+        id: r.id,
         reporterName: reporter?.name ?? "Unknown User",
-        reporterEmail: reporter?.email ?? null,
-        targetName: target?.name ?? "Unknown User",
-        targetEmail: target?.email ?? null,
+        reporterRole: r.reporterRole,
+        targetName: r.targetName || target?.name || "Unknown User",
+        targetRole: r.targetRole,
+        targetUserId: r.targetUserId,
         targetIsActive: target?.isActive ?? true,
+        description: r.description,
+        status: r.status,
+        createdAt: r.createdAt,
       };
     });
 
-    return res.json({ data: enriched, total: enriched.length });
+    return res.json({ data, total: data.length });
   } catch (err) {
     next(err);
   }
@@ -141,7 +161,7 @@ export async function actionStaffReport(
     const { status, adminAction, deactivateTarget } = parsed.data;
 
     const updated = await prisma.$transaction(async (tx) => {
-      if (typeof deactivateTarget === "boolean") {
+      if (typeof deactivateTarget === "boolean" && existing.targetUserId) {
         await tx.user.update({
           where: { id: existing.targetUserId },
           data: { isActive: !deactivateTarget },
