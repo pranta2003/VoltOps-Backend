@@ -137,33 +137,64 @@ export async function getDispatcherEvents(
     ]);
 
     const events = [
-      ...assignments.map((a) => ({
-        id: `assignment_${a.id}`,
-        source: "ASSIGNMENT",
-        action: a.action,
-        title: `Work order ${a.workOrder.orderNumber} ${a.action.toLowerCase()}`,
-        description: `Technician ${a.technician.user.name} (${a.technician.employeeId})`,
-        timestamp: a.createdAt,
-        metadata: {
-          workOrderId: a.workOrderId,
-          technicianId: a.technicianId,
-          matchScoreSnapshot: a.matchScoreSnapshot,
-        },
-      })),
-      ...auditLogs.map((log) => ({
-        id: `audit_${log.id}`,
-        source: "AUDIT",
-        action: log.action,
-        title: `${log.category}: ${log.action}`,
-        description: log.details ?? `${log.actorName} (${log.actorRole}) on ${log.targetEntity}`,
-        timestamp: log.timestamp,
-        metadata: {
-          category: log.category,
-          severity: log.severity,
-          targetEntity: log.targetEntity,
-          targetId: log.targetId,
-        },
-      })),
+      ...assignments.map((a) => {
+        const techName = a.technician.user.name || a.technician.employeeId;
+        const actionLabel =
+          a.action === "ASSIGNED"
+            ? "Work Order Assigned"
+            : `Work Order ${a.action.charAt(0) + a.action.slice(1).toLowerCase()}`;
+        const summary = `${a.action === "ASSIGNED" ? "Assigned" : a.action} ${techName} to ${a.workOrder.orderNumber}`;
+        return {
+          id: `assignment_${a.id}`,
+          source: "ASSIGNMENT",
+          action: a.action,
+          actionLabel,
+          actorName: "Dispatcher",
+          actorRole: "DISPATCHER",
+          targetLabel: a.workOrder.orderNumber,
+          summary,
+          title: actionLabel,
+          description: summary,
+          timestamp: a.createdAt,
+          metadata: {
+            workOrderId: a.workOrderId,
+            technicianId: a.technicianId,
+            matchScoreSnapshot: a.matchScoreSnapshot,
+          },
+        };
+      }),
+      ...auditLogs.map((log) => {
+        const actorName = log.actorName?.trim() || "System";
+        const actorRole = log.actorRole || "SYSTEM";
+        const targetLabel = log.targetEntity?.trim() || log.category;
+        const actionLabel = log.action
+          .split(/[_\s]+/)
+          .filter(Boolean)
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+          .join(" ");
+        const summary =
+          log.details?.trim() ||
+          `${actorName} (${actorRole}) performed ${actionLabel} on ${targetLabel}`;
+        return {
+          id: `audit_${log.id}`,
+          source: "AUDIT",
+          action: log.action,
+          actionLabel,
+          actorName,
+          actorRole,
+          targetLabel,
+          summary,
+          title: actionLabel,
+          description: summary,
+          timestamp: log.timestamp,
+          metadata: {
+            category: log.category,
+            severity: log.severity,
+            targetEntity: log.targetEntity,
+            targetId: log.targetId,
+          },
+        };
+      }),
       ...notifications.map((n) => ({
         id: `notification_${n.id}`,
         source: "NOTIFICATION",

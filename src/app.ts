@@ -25,7 +25,7 @@ export function createApp() {
     })
   );
 
-  app.use(express.json()); // lets us read JSON request bodies as req.body
+  app.use(express.json({ limit: "5mb" })); // lets us read JSON request bodies as req.body (up to 5mb for attachments)
   app.use(cloudflareMiddleware);
 
   app.get("/", (req, res) => {
