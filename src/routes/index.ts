@@ -10,6 +10,7 @@ import dispatcherRoutes from "./dispatcherRoutes";
 import leaveRoutes from "./leaveRoutes";
 import adminRoutes from "./adminRoutes";
 import notificationRoutes from "./notificationRoutes";
+import reportRoutes from "./reportRoutes";
 import { invoiceRoutes, paymentRoutes } from "./billingRoutes";
 import chatRoutes from "./chatRoutes";
 
@@ -27,6 +28,7 @@ router.use("/dispatcher", dispatcherRoutes);
 router.use("/leave-requests", leaveRoutes);
 router.use("/admin", adminRoutes);
 router.use("/notifications", notificationRoutes);
+router.use("/reports", reportRoutes);
 router.use("/invoices", invoiceRoutes);
 router.use("/payments", paymentRoutes);
 router.use("/chat", chatRoutes);

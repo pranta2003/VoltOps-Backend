@@ -364,9 +364,31 @@ export async function listAuditLogs(
       }),
     ]);
 
+    const enrichedLogs = auditLogs.map((log) => {
+      const actorName = log.actorName?.trim() || "System";
+      const actorRole = log.actorRole || "SYSTEM";
+      const targetLabel = log.targetEntity?.trim() || log.category;
+      const actionLabel = log.action
+        .split(/[_\s]+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+        .join(" ");
+      const summary =
+        log.details?.trim() ||
+        `${actorName} (${actorRole}) performed ${actionLabel} on ${targetLabel}`;
+      return {
+        ...log,
+        actorName,
+        actorRole,
+        targetLabel,
+        actionLabel,
+        summary,
+      };
+    });
+
     return res.status(200).json({
-      ...buildPaginatedResponse(auditLogs, total, page, limit),
-      auditLogs,
+      ...buildPaginatedResponse(enrichedLogs, total, page, limit),
+      auditLogs: enrichedLogs,
     });
   } catch (err) {
     next(err);

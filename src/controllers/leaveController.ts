@@ -10,11 +10,30 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 
+const ALLOWED_ATTACHMENT_MIMES = [
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+];
+
 export const createLeaveRequestSchema = z
   .object({
+    leaveType: z.enum(["ANNUAL", "MEDICAL", "EMERGENCY"]).optional().default("ANNUAL"),
     startDate: z.coerce.date(),
     endDate: z.coerce.date(),
     reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(1000),
+    attachmentName: z.string().trim().max(255).optional(),
+    attachmentMimeType: z
+      .string()
+      .refine((v) => ALLOWED_ATTACHMENT_MIMES.includes(v.toLowerCase()), {
+        message: "Attachment must be PDF, PNG, JPG, or JPEG.",
+      })
+      .optional(),
+    attachmentData: z
+      .string()
+      .max(4_200_000, "Attachment exceeds 3MB limit.")
+      .optional(),
   })
   .refine((data) => data.endDate.getTime() >= data.startDate.getTime(), {
     message: "endDate must be greater than or equal to startDate.",
@@ -24,6 +43,7 @@ export const createLeaveRequestSchema = z
 export const reviewLeaveRequestSchema = z.object({
   status: z.enum(["APPROVED", "REJECTED"]),
   reviewNotes: z.string().trim().max(1000).optional(),
+  reviewNote: z.string().trim().max(1000).optional(),
 });
 
 // ----------------------------------------------------------------------------
@@ -40,7 +60,15 @@ export async function createLeaveRequest(
       return res.status(400).json({ error: parsed.error.errors[0].message });
     }
 
-    const { startDate, endDate, reason } = parsed.data;
+    const {
+      leaveType,
+      startDate,
+      endDate,
+      reason,
+      attachmentName,
+      attachmentMimeType,
+      attachmentData,
+    } = parsed.data;
 
     const profile = await prisma.technicianProfile.findUnique({
       where: { userId: req.user!.userId },
@@ -71,9 +99,13 @@ export async function createLeaveRequest(
     const leaveRequest = await prisma.leaveRequest.create({
       data: {
         technicianId: profile.id,
+        leaveType,
         startDate,
         endDate,
         reason,
+        attachmentName: attachmentName ?? null,
+        attachmentMimeType: attachmentMimeType ?? null,
+        attachmentData: attachmentData ?? null,
         status: LeaveRequestStatus.PENDING,
       },
     });
@@ -239,6 +271,53 @@ export async function reviewLeaveRequest(
     }
 
     return res.status(200).json({ leaveRequest: result.leaveRequest });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// PATCH /api/leave-requests/:id/cancel (TECHNICIAN)
+// ----------------------------------------------------------------------------
+export async function cancelLeaveRequest(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const profile = await prisma.technicianProfile.findUnique({
+      where: { userId: req.user!.userId },
+      select: { id: true },
+    });
+
+    if (!profile) {
+      return res.status(404).json({ error: "Technician profile not found." });
+    }
+
+    const existing = await prisma.leaveRequest.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: "Leave request not found." });
+    }
+
+    if (existing.technicianId !== profile.id) {
+      return res.status(403).json({
+        error: "You do not have permission to cancel this leave request.",
+      });
+    }
+
+    if (existing.status !== LeaveRequestStatus.PENDING) {
+      return res.status(400).json({
+        error: "Only pending leave requests can be cancelled.",
+      });
+    }
+
+    const updated = await prisma.leaveRequest.update({
+      where: { id },
+      data: { status: LeaveRequestStatus.CANCELLED },
+    });
+
+    return res.json({ leaveRequest: updated });
   } catch (err) {
     next(err);
   }

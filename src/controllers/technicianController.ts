@@ -1,10 +1,12 @@
 import { Request, Response, NextFunction } from "express";
 import {
   LeaveRequestStatus,
+  Role,
   TechnicianStatus,
   VerificationStatus,
   WorkOrderStatus,
 } from "@prisma/client";
+import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
@@ -170,6 +172,188 @@ export async function updateMyTechnicianStatus(
     });
 
     return res.status(200).json({ profile: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+const createPassportSchema = z.object({
+  name: z.string().min(2),
+  email: z.string().email(),
+  password: z.string().min(6).optional(),
+  phone: z.string().min(3),
+  hub: z.string().min(1).optional(),
+  zone: z.string().min(1).optional(),
+  primaryTrade: z.string().min(1),
+  licenseName: z.string().optional(),
+  certificationName: z.string().optional(),
+  certificationTier: z.string().optional(),
+  licenseExpiryDate: z.string().optional(),
+  skills: z.array(z.string()).optional(),
+  status: z.enum(["AVAILABLE", "BUSY", "OFF_DUTY", "ON_LEAVE"]).optional(),
+});
+
+const updatePassportSchema = z.object({
+  name: z.string().min(2).optional(),
+  phone: z.string().min(3).optional(),
+  hub: z.string().min(1).optional(),
+  zone: z.string().min(1).optional(),
+  primaryTrade: z.string().min(1).optional(),
+  licenseName: z.string().optional(),
+  certificationName: z.string().optional(),
+  certificationTier: z.string().optional(),
+  licenseExpiryDate: z.string().nullable().optional(),
+  skills: z.array(z.string()).optional(),
+  status: z.enum(["AVAILABLE", "BUSY", "OFF_DUTY", "ON_LEAVE"]).optional(),
+});
+
+// ----------------------------------------------------------------------------
+// POST /api/technicians (DISPATCHER / ADMIN)
+// ----------------------------------------------------------------------------
+export async function createTechnicianPassport(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const parsed = createPassportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "Invalid technician passport payload",
+        details: parsed.error.flatten(),
+      });
+    }
+
+    const data = parsed.data;
+    const existing = await prisma.user.findUnique({
+      where: { email: data.email.toLowerCase() },
+    });
+    if (existing) {
+      return res.status(409).json({ error: "Email is already registered." });
+    }
+
+    const passwordHash = await bcrypt.hash(data.password ?? "VoltOpsTech123!", 10);
+    const employeeId = `TECH-${Date.now().toString().slice(-6)}`;
+    const branch = data.hub ?? data.zone ?? "Central Hub";
+    const certification =
+      data.certificationName ?? data.licenseName ?? "Standard Electrical";
+    const expiryDate = data.licenseExpiryDate
+      ? new Date(data.licenseExpiryDate)
+      : null;
+
+    const created = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: {
+          name: data.name,
+          email: data.email.toLowerCase(),
+          password: passwordHash,
+          role: Role.TECHNICIAN,
+          isActive: true,
+        },
+      });
+
+      const profile = await tx.technicianProfile.create({
+        data: {
+          userId: user.id,
+          employeeId,
+          branch,
+          skills: {
+            create: (data.skills ?? [data.primaryTrade]).map((name) => ({
+              skill: {
+                connectOrCreate: {
+                  where: { name },
+                  create: { name },
+                },
+              },
+            })),
+          },
+          status: (data.status as TechnicianStatus) ?? TechnicianStatus.AVAILABLE,
+        },
+        include: {
+          user: {
+            select: { id: true, name: true, email: true, role: true, isActive: true },
+          },
+        },
+      });
+
+      return profile;
+    });
+
+    return res.status(201).json({ technician: created });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// PATCH /api/technicians/:id/passport (DISPATCHER / ADMIN)
+// ----------------------------------------------------------------------------
+export async function updateTechnicianPassport(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const parsed = updatePassportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "Invalid passport update payload",
+        details: parsed.error.flatten(),
+      });
+    }
+
+    const existing = await prisma.technicianProfile.findUnique({
+      where: { id },
+      include: { user: true },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: "Technician profile not found." });
+    }
+
+    const data = parsed.data;
+    const updated = await prisma.$transaction(async (tx) => {
+      if (data.name) {
+        await tx.user.update({
+          where: { id: existing.userId },
+          data: { name: data.name },
+        });
+      }
+
+      return tx.technicianProfile.update({
+        where: { id },
+        data: {
+          ...(data.hub !== undefined || data.zone !== undefined
+            ? { branch: data.hub ?? data.zone }
+            : {}),
+          ...(data.skills !== undefined
+            ? {
+                skills: {
+                  deleteMany: {},
+                  create: data.skills.map((name) => ({
+                    skill: {
+                      connectOrCreate: {
+                        where: { name },
+                        create: { name },
+                      },
+                    },
+                  })),
+                },
+              }
+            : {}),
+          ...(data.status !== undefined
+            ? { status: data.status as TechnicianStatus }
+            : {}),
+        },
+        include: {
+          user: {
+            select: { id: true, name: true, email: true, role: true, isActive: true },
+          },
+        },
+      });
+    });
+
+    return res.json({ technician: updated });
   } catch (err) {
     next(err);
   }

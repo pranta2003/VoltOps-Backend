@@ -3,6 +3,8 @@ import {
   listTechnicians,
   getMyTechnicianProfile,
   updateMyTechnicianStatus,
+  createTechnicianPassport,
+  updateTechnicianPassport,
 } from "../controllers/technicianController";
 import { requireAuth } from "../middleware/auth";
 import { authorize } from "../middleware/authorize";
@@ -11,6 +13,8 @@ const router = Router();
 
 // Only staff who dispatch/manage jobs can see the full technician list.
 router.get("/", requireAuth, authorize("ADMIN", "DISPATCHER"), listTechnicians);
+router.post("/", requireAuth, authorize("ADMIN", "DISPATCHER"), createTechnicianPassport);
+router.patch("/:id/passport", requireAuth, authorize("ADMIN", "DISPATCHER"), updateTechnicianPassport);
 
 // A technician can only ever see or toggle their OWN profile through these routes.
 router.get("/me", requireAuth, authorize("TECHNICIAN"), getMyTechnicianProfile);
