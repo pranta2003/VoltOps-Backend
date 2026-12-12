@@ -566,6 +566,16 @@ export async function submitCompletionReport(
       });
     }
 
+    const extraPartsCost =
+      typeof req.body.extraPartsCost === "number" && req.body.extraPartsCost > 0
+        ? req.body.extraPartsCost
+        : 0;
+    const extraPartsDescription =
+      typeof req.body.extraPartsDescription === "string" &&
+      req.body.extraPartsDescription.trim()
+        ? req.body.extraPartsDescription.trim()
+        : null;
+
     const report = await prisma.workCompletionReport.create({
       data: {
         workOrderId: workOrder.id,
@@ -576,6 +586,16 @@ export async function submitCompletionReport(
         partsReplaced: req.body.partsReplaced ?? undefined,
       },
     });
+
+    if (extraPartsCost > 0 || extraPartsDescription) {
+      await prisma.workOrder.update({
+        where: { id: workOrder.id },
+        data: {
+          extraPartsCost,
+          extraPartsDescription,
+        },
+      });
+    }
 
     return res.status(201).json({ completionReport: report });
   } catch (err) {
@@ -597,7 +617,12 @@ export async function signOffWorkOrder(
         where: { id },
         include: {
           completionReport: true,
-          customer: { select: { userId: true } },
+          customer: {
+            select: {
+              userId: true,
+              user: { select: { name: true } },
+            },
+          },
         },
       });
 
@@ -619,6 +644,22 @@ export async function signOffWorkOrder(
         );
       }
 
+      const bodyExtraCost =
+        typeof req.body?.extraPartsCost === "number"
+          ? req.body.extraPartsCost
+          : undefined;
+      const bodyExtraDesc =
+        typeof req.body?.extraPartsDescription === "string"
+          ? req.body.extraPartsDescription.trim()
+          : undefined;
+
+      const finalExtraPartsCost =
+        bodyExtraCost !== undefined ? Math.max(0, bodyExtraCost) : workOrder.extraPartsCost ?? 0;
+      const finalExtraPartsDescription =
+        bodyExtraDesc !== undefined
+          ? bodyExtraDesc || null
+          : workOrder.extraPartsDescription ?? null;
+
       const updated = await tx.workOrder.update({
         where: { id: workOrder.id },
         data: {
@@ -626,8 +667,50 @@ export async function signOffWorkOrder(
           dispatcherSignedOffAt: new Date(),
           dispatcherSignedOffBy: dispatcherId,
           status: WorkOrderStatus.COMPLETED,
+          extraPartsCost: finalExtraPartsCost,
+          extraPartsDescription: finalExtraPartsDescription,
         },
       });
+
+      if (finalExtraPartsCost > 0) {
+        const desc = finalExtraPartsDescription || "Extra parts";
+        const invoiceNumber = `INV-EP-${Date.now().toString().slice(-6)}`;
+        await tx.invoice.create({
+          data: {
+            invoiceNumber,
+            workOrderId: workOrder.id,
+            customerId: workOrder.customerId,
+            subtotal: finalExtraPartsCost,
+            vatAmount: 0,
+            totalAmount: finalExtraPartsCost,
+            items: {
+              create: [
+                {
+                  description: `${desc} (${workOrder.orderNumber})`,
+                  quantity: 1,
+                  unitPrice: finalExtraPartsCost,
+                  lineTotal: finalExtraPartsCost,
+                },
+              ],
+            },
+          },
+        });
+
+        const customerName = workOrder.customer.user?.name || "Customer";
+        await tx.auditLog.create({
+          data: {
+            actorId: dispatcherId,
+            actorName: req.user?.email || "Dispatcher",
+            actorRole: "DISPATCHER",
+            category: "BILLING",
+            action: "EXTRA_PARTS_BILLED",
+            targetEntity: workOrder.orderNumber,
+            targetId: workOrder.id,
+            severity: "INFO",
+            details: `Dispatcher billed ৳${finalExtraPartsCost} for extra parts (${desc}) on ${workOrder.orderNumber} for ${customerName}`,
+          },
+        });
+      }
 
       if (workOrder.serviceRequestId) {
         await tx.serviceRequest.update({

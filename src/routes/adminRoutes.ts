@@ -18,5 +18,6 @@ router.patch("/users/:id/role", updateUserRoleOrStatus);
 router.get("/verifications", listVerifications);
 router.patch("/verifications/:id", reviewVerification);
 router.get("/audit-logs", listAuditLogs);
+router.get("/audit", listAuditLogs);
 
 export default router;
