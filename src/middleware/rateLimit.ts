@@ -83,6 +83,15 @@ export function createRateLimiter(options: RateLimitOptions) {
     }
 
     // In-memory fallback
+    if (
+      req.path === "/api/health" ||
+      req.path === "/health" ||
+      req.originalUrl.startsWith("/api/health")
+    ) {
+      next();
+      return;
+    }
+
     const now = Date.now();
     const existing = memoryStore.get(key);
 
@@ -126,7 +135,7 @@ export function createAuthRateLimiter() {
 export function createApiRateLimiter() {
   return createRateLimiter({
     windowMs: 15 * 60 * 1000,
-    max: 200,
+    max: 600,
     keyPrefix: "api",
   });
 }
