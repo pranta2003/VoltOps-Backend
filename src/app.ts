@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import swaggerUi from "swagger-ui-express";
 import routes from "./routes";
+import healthRoutes from "./routes/healthRoutes";
 import { openApiSpec } from "./docs/openapi";
 import { errorHandler } from "./middleware/errorHandler";
 import { getAllowedOrigins } from "./lib/cors";
@@ -377,6 +378,7 @@ export function createApp() {
     })
   );
 
+  app.use("/api/health", healthRoutes);
   app.use("/api/auth", createAuthRateLimiter());
   app.use("/api", createApiRateLimiter(), routes);
 
