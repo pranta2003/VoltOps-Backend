@@ -11,6 +11,7 @@ import {
   sslcommerzSuccess,
   sslcommerzFail,
   sslcommerzCancel,
+  getCustomerInvoices,
   getCustomerAssets,
   createCustomerAsset,
   updateCustomerAsset,
@@ -51,6 +52,13 @@ router.get("/subscription/sslcommerz/fail", sslcommerzFail);
 
 router.post("/subscription/sslcommerz/cancel", sslcommerzCancel);
 router.get("/subscription/sslcommerz/cancel", sslcommerzCancel);
+
+router.get(
+  "/invoices",
+  requireAuth,
+  authorize("CUSTOMER"),
+  getCustomerInvoices
+);
 
 router.get(
   "/assets",
