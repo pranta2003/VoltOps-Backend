@@ -677,18 +677,22 @@ model Refund {
 }
 
 model LeaveRequest {
-  id               String             @id @default(cuid())
-  technicianId     String
-  technician       TechnicianProfile  @relation(fields: [technicianId], references: [id], onDelete: Cascade)
-  startDate        DateTime
-  endDate          DateTime
-  reason           String
-  status           LeaveRequestStatus @default(PENDING)
-  reviewedByUserId String?
-  reviewedAt       DateTime?
-  reviewNotes      String?
-  createdAt        DateTime           @default(now())
-  updatedAt        DateTime           @updatedAt
+  id                 String             @id @default(cuid())
+  technicianId       String
+  technician         TechnicianProfile  @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  leaveType          String             @default("ANNUAL")
+  startDate          DateTime
+  endDate            DateTime
+  reason             String
+  attachmentName     String?
+  attachmentMimeType String?
+  attachmentData     String?            @db.Text
+  status             LeaveRequestStatus @default(PENDING)
+  reviewedByUserId   String?
+  reviewedAt         DateTime?
+  reviewNotes        String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
 
   @@index([technicianId, status])
   @@map("leave_requests")
@@ -709,4 +713,23 @@ model TechnicianVerification {
 
   @@index([technicianId, status])
   @@map("technician_verifications")
+}
+
+model StaffReport {
+  id           String   @id @default(cuid())
+  reporterId   String
+  reporterRole Role
+  targetUserId String
+  targetRole   Role
+  category     String
+  description  String
+  status       String   @default("OPEN")
+  adminAction  String?
+  resolvedById String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([status, createdAt])
+  @@index([targetUserId])
+  @@map("staff_reports")
 }
