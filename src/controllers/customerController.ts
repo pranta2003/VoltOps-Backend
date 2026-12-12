@@ -928,3 +928,180 @@ export async function getCustomerInvoices(
     next(err);
   }
 }
+
+const payInvoiceSchema = z.object({
+  paymentMethod: z.enum(["BKASH", "NAGAD", "ROCKET", "SSLCOMMERZ"]),
+  transactionId: z.string().min(2).optional(),
+});
+
+// ----------------------------------------------------------------------------
+// POST /api/customers/invoices/:id/pay (CUSTOMER)
+// ----------------------------------------------------------------------------
+export async function payCustomerInvoice(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const parsed = payInvoiceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "Invalid payment payload",
+        details: parsed.error.flatten(),
+      });
+    }
+
+    const { id } = req.params;
+    const userId = req.user!.userId;
+    const customer = await prisma.customerProfile.findUnique({
+      where: { userId },
+      select: { id: true, user: { select: { name: true, email: true } } },
+    });
+
+    if (!customer) {
+      return res.status(404).json({ error: "Customer profile not found." });
+    }
+
+    const invoice = await prisma.invoice.findUnique({ where: { id } });
+    if (!invoice) {
+      return res.status(404).json({ error: "Invoice not found." });
+    }
+
+    if (invoice.customerId !== customer.id) {
+      return res.status(403).json({
+        error: "You do not have permission to pay this invoice.",
+      });
+    }
+
+    if (invoice.status === "PAID") {
+      return res.json({ invoice, alreadyPaid: true });
+    }
+
+    const { paymentMethod, transactionId } = parsed.data;
+    const txId = transactionId || `${paymentMethod}-${Date.now()}`;
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const paid = await tx.invoice.update({
+        where: { id },
+        data: {
+          status: "PAID",
+          paidAt: new Date(),
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: userId,
+          actorName: customer.user?.name || customer.user?.email || "Customer",
+          actorRole: "CUSTOMER",
+          category: "BILLING",
+          action: "INVOICE_PAID",
+          targetEntity: invoice.invoiceNumber,
+          targetId: invoice.id,
+          severity: "INFO",
+          details: `Customer paid ৳${invoice.totalAmount} for Invoice ${invoice.invoiceNumber} via ${paymentMethod} (TX: ${txId})`,
+        },
+      });
+
+      return paid;
+    });
+
+    return res.json({ invoice: updated, transactionId: txId });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// POST /api/customers/invoices/:id/sslcommerz/init (CUSTOMER)
+// ----------------------------------------------------------------------------
+export async function initInvoiceSslcommerz(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const userId = req.user!.userId;
+
+    const customer = await prisma.customerProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!customer) {
+      return res.status(404).json({ error: "Customer profile not found." });
+    }
+
+    const invoice = await prisma.invoice.findUnique({ where: { id } });
+    if (!invoice || invoice.customerId !== customer.id) {
+      return res.status(404).json({ error: "Invoice not found." });
+    }
+
+    const tranId = `INV-${invoice.id}-${Date.now()}`;
+    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const fallbackUrl = `${frontendUrl}/payment/sslcommerz-gateway?invoiceId=${encodeURIComponent(
+      invoice.id
+    )}&amount=${invoice.totalAmount}&tranId=${encodeURIComponent(tranId)}`;
+
+    return res.json({
+      gatewayUrl: fallbackUrl,
+      tranId,
+      fallback: true,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// GET/POST /api/customers/invoices/sslcommerz/success
+// ----------------------------------------------------------------------------
+export async function handleInvoiceSslcommerzSuccess(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const invoiceId =
+      (req.body?.invoiceId as string) ||
+      (req.query?.invoiceId as string) ||
+      (req.body?.value_a as string) ||
+      (req.query?.value_a as string);
+    const tranId =
+      (req.body?.tran_id as string) ||
+      (req.query?.tran_id as string) ||
+      `SSL-${Date.now()}`;
+
+    if (!invoiceId) {
+      return res.status(400).json({ error: "Missing invoiceId" });
+    }
+
+    const invoice = await prisma.invoice.findUnique({ where: { id: invoiceId } });
+    if (!invoice) {
+      return res.status(404).json({ error: "Invoice not found." });
+    }
+
+    const updated = await prisma.invoice.update({
+      where: { id: invoiceId },
+      data: { status: "PAID", paidAt: new Date() },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        actorId: "system",
+        actorName: "SSLCommerz Gateway",
+        actorRole: "CUSTOMER",
+        category: "BILLING",
+        action: "INVOICE_PAID",
+        targetEntity: invoice.invoiceNumber,
+        targetId: invoice.id,
+        severity: "INFO",
+        details: `Customer paid ৳${invoice.totalAmount} for Invoice ${invoice.invoiceNumber} via SSLCOMMERZ (TX: ${tranId})`,
+      },
+    });
+
+    return res.json({ invoice: updated, transactionId: tranId });
+  } catch (err) {
+    next(err);
+  }
+}

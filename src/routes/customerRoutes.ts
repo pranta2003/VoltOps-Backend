@@ -12,6 +12,9 @@ import {
   sslcommerzFail,
   sslcommerzCancel,
   getCustomerInvoices,
+  payCustomerInvoice,
+  initInvoiceSslcommerz,
+  handleInvoiceSslcommerzSuccess,
   getCustomerAssets,
   createCustomerAsset,
   updateCustomerAsset,
@@ -84,3 +87,18 @@ router.patch(
 );
 
 export default router;
+
+router.post(
+  "/invoices/:id/pay",
+  requireAuth,
+  authorize("CUSTOMER"),
+  payCustomerInvoice
+);
+router.post(
+  "/invoices/:id/sslcommerz/init",
+  requireAuth,
+  authorize("CUSTOMER"),
+  initInvoiceSslcommerz
+);
+router.get("/invoices/sslcommerz/success", handleInvoiceSslcommerzSuccess);
+router.post("/invoices/sslcommerz/success", handleInvoiceSslcommerzSuccess);

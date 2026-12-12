@@ -459,6 +459,8 @@ model WorkOrder {
   dispatcherSignedOff    Boolean                @default(false)
   dispatcherSignedOffAt  DateTime?
   dispatcherSignedOffBy  String?
+  extraPartsCost         Float                  @default(0)
+  extraPartsDescription  String?
   cancellationReason     String?
   createdAt              DateTime               @default(now())
   updatedAt              DateTime               @updatedAt
