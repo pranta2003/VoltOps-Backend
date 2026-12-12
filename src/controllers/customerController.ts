@@ -817,3 +817,114 @@ export async function sslcommerzCancel(req: Request, res: Response) {
     `${getFrontendUrl()}/checkout?plan=${encodeURIComponent(plan)}&payment=cancelled`
   );
 }
+
+const PLAN_BASE_PRICE_BY_CODE: Record<string, number> = {
+  PLAN_A: 1200,
+  PLAN_B: 2500,
+  PLAN_C: 4000,
+  PLAN_D: 6000,
+};
+
+export async function getCustomerInvoices(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const userId = req.user!.userId;
+    const customer = await prisma.customerProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+
+    if (!customer) {
+      return res.status(200).json({
+        invoices: [],
+        outstandingBalance: 0,
+        activePlan: null,
+      });
+    }
+
+    const [workOrderInvoices, subscriptions] = await Promise.all([
+      prisma.invoice.findMany({
+        where: { customerId: customer.id },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.customerSubscription.findMany({
+        where: { customerId: customer.id },
+        include: { plan: true },
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
+
+    const activeSub =
+      subscriptions.find((s) => s.status === SubscriptionStatus.ACTIVE) ||
+      subscriptions[0] ||
+      null;
+
+    const activePlan = activeSub
+      ? {
+          tier: activeSub.plan.code,
+          name: activeSub.plan.name,
+          slaLabel: activeSub.plan.arrivalSlaMinutes
+            ? `${activeSub.plan.arrivalSlaMinutes}-Minute Physical Arrival SLA`
+            : "Standard Operational Window",
+          status: activeSub.status,
+        }
+      : null;
+
+    const subscriptionReceipts = subscriptions.map((sub) => {
+      const subtotal = PLAN_BASE_PRICE_BY_CODE[sub.plan.code] ?? 1200;
+      const vatAmount = Math.round(subtotal * 0.05);
+      const totalAmount = subtotal + vatAmount;
+      return {
+        id: `sub-receipt-${sub.id}`,
+        invoiceNumber: `SUB-${sub.id.slice(-6).toUpperCase()}`,
+        type: "SUBSCRIPTION",
+        planCode: sub.plan.code,
+        planName: sub.plan.name,
+        currency: "BDT",
+        subtotal,
+        vatRate: 0.05,
+        vatAmount,
+        totalAmount,
+        status: "PAID",
+        issuedAt: sub.startDate,
+        paidAt: sub.startDate,
+        createdAt: sub.createdAt ?? sub.startDate,
+      };
+    });
+
+    const formattedWorkOrderInvoices = workOrderInvoices.map((inv) => ({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      type: "WORK_ORDER",
+      currency: inv.currency,
+      subtotal: Number(inv.subtotal),
+      vatRate: Number(inv.vatRate),
+      vatAmount: Number(inv.vatAmount),
+      totalAmount: Number(inv.totalAmount),
+      status: inv.status,
+      issuedAt: inv.issuedAt,
+      paidAt: inv.paidAt,
+      dueDate: inv.dueDate,
+      createdAt: inv.createdAt,
+    }));
+
+    const outstandingBalance = formattedWorkOrderInvoices
+      .filter((inv) => !["PAID", "VOID", "CANCELLED"].includes(inv.status))
+      .reduce((sum, inv) => sum + inv.totalAmount, 0);
+
+    const invoices = [...subscriptionReceipts, ...formattedWorkOrderInvoices].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    return res.status(200).json({
+      invoices,
+      outstandingBalance,
+      activePlan,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
