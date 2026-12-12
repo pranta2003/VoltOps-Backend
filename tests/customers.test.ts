@@ -18,9 +18,13 @@ const mockPrisma = vi.hoisted(() => {
     },
     customerSubscription: {
       findFirst: vi.fn(),
+      findMany: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
+    },
+    invoice: {
+      findMany: vi.fn(),
     },
     visitAllowance: {
       findUnique: vi.fn(),
@@ -280,5 +284,51 @@ describe("Track A — Customer Assets API", () => {
       "https://voltops.vercel.app/customer?payment=success&tran_id=VOLT-12345-st-1"
     );
     expect(mockPrisma.customerSubscription.create).toHaveBeenCalled();
+  });
+
+  it("GET /api/customers/invoices returns per-user invoices, 0 outstandingBalance, and real PLAN_A activePlan", async () => {
+    mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+    mockPrisma.invoice.findMany.mockResolvedValue([]);
+    const startDate = new Date("2026-12-12T05:00:00.000Z");
+    mockPrisma.customerSubscription.findMany.mockResolvedValue([
+      {
+        id: "sub-plan-a-1",
+        customerId: "cust-prof-1",
+        status: "ACTIVE",
+        startDate,
+        createdAt: startDate,
+        plan: {
+          code: "PLAN_A",
+          name: "Plan A — 8-Hour Daily",
+          arrivalSlaMinutes: null,
+        },
+      },
+    ]);
+
+    const res = await request(app)
+      .get("/api/customers/invoices")
+      .set("Authorization", `Bearer ${customerToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.outstandingBalance).toBe(0);
+    expect(res.body.activePlan).toEqual({
+      tier: "PLAN_A",
+      name: "Plan A — 8-Hour Daily",
+      slaLabel: "Standard Operational Window",
+      status: "ACTIVE",
+    });
+    expect(res.body.invoices).toHaveLength(1);
+    expect(res.body.invoices[0]).toMatchObject({
+      type: "SUBSCRIPTION",
+      planCode: "PLAN_A",
+      subtotal: 1200,
+      vatAmount: 60,
+      totalAmount: 1260,
+      status: "PAID",
+    });
+    expect(mockPrisma.invoice.findMany).toHaveBeenCalledWith({
+      where: { customerId: "cust-prof-1" },
+      orderBy: { createdAt: "desc" },
+    });
   });
 });
