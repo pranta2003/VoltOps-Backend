@@ -14,6 +14,10 @@ import reportRoutes from "./reportRoutes";
 import { invoiceRoutes, paymentRoutes } from "./billingRoutes";
 import chatRoutes from "./chatRoutes";
 import messageRoutes from "./messageRoutes";
+import { requireAuth } from "../middleware/auth";
+import { authorize } from "../middleware/authorize";
+import { listAuditLogs } from "../controllers/adminController";
+import { getDispatcherEvents } from "../controllers/dispatcherController";
 
 const router = Router();
 
@@ -27,7 +31,17 @@ router.use("/work-orders", workOrderRoutes);
 router.use("/dispatch", dispatchRoutes);
 router.use("/dispatcher", dispatcherRoutes);
 router.use("/leave-requests", leaveRoutes);
+router.use("/leaves", leaveRoutes);
 router.use("/admin", adminRoutes);
+router.get(
+  "/audit",
+  requireAuth,
+  authorize("ADMIN", "DISPATCHER"),
+  (req, res, next) =>
+    req.user?.role === "ADMIN"
+      ? listAuditLogs(req, res, next)
+      : getDispatcherEvents(req, res, next)
+);
 router.use("/notifications", notificationRoutes);
 router.use("/reports", reportRoutes);
 router.use("/invoices", invoiceRoutes);

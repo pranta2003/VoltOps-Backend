@@ -7,6 +7,13 @@ import {
 import { prisma } from "../lib/prisma";
 import { listWorkOrders } from "./workOrderController";
 import { listServiceRequests } from "./requestController";
+import {
+  SUPPRESSED_AUDIT_NOTIFICATION_TYPES,
+  deduplicateAuditEvents,
+  formatAuditLogRecord,
+  formatNotificationAuditEntry,
+  toActionLabel,
+} from "../utils/auditFormatter";
 
 /**
  * GET /api/dispatcher/metrics
@@ -111,9 +118,11 @@ export async function getDispatcherEvents(
         ? Math.min(Math.floor(rawLimit), 100)
         : 30;
 
+    const fetchLimit = Math.min(limit * 2, 200);
+
     const [assignments, auditLogs, notifications] = await Promise.all([
       prisma.workOrderAssignmentHistory.findMany({
-        take: limit,
+        take: fetchLimit,
         orderBy: { createdAt: "desc" },
         include: {
           workOrder: { select: { id: true, orderNumber: true } },
@@ -127,90 +136,105 @@ export async function getDispatcherEvents(
         },
       }),
       prisma.auditLog.findMany({
-        take: limit,
+        take: fetchLimit,
         orderBy: { timestamp: "desc" },
       }),
       prisma.notification.findMany({
-        take: limit,
+        where: {
+          type: {
+            notIn: Array.from(SUPPRESSED_AUDIT_NOTIFICATION_TYPES),
+          },
+        },
+        take: fetchLimit,
         orderBy: { createdAt: "desc" },
       }),
     ]);
 
-    const events = [
-      ...assignments.map((a) => {
-        const techName = a.technician.user.name || a.technician.employeeId;
-        const actionLabel =
-          a.action === "ASSIGNED"
-            ? "Work Order Assigned"
-            : `Work Order ${a.action.charAt(0) + a.action.slice(1).toLowerCase()}`;
-        const summary = `${a.action === "ASSIGNED" ? "Assigned" : a.action} ${techName} to ${a.workOrder.orderNumber}`;
-        return {
-          id: `assignment_${a.id}`,
-          source: "ASSIGNMENT",
-          action: a.action,
-          actionLabel,
-          actorName: "Dispatcher",
-          actorRole: "DISPATCHER",
-          targetLabel: a.workOrder.orderNumber,
-          summary,
-          title: actionLabel,
-          description: summary,
-          timestamp: a.createdAt,
-          metadata: {
-            workOrderId: a.workOrderId,
-            technicianId: a.technicianId,
-            matchScoreSnapshot: a.matchScoreSnapshot,
-          },
-        };
-      }),
-      ...auditLogs.map((log) => {
-        const actorName = log.actorName?.trim() || "System";
-        const actorRole = log.actorRole || "SYSTEM";
-        const targetLabel = log.targetEntity?.trim() || log.category;
-        const actionLabel = log.action
-          .split(/[_\s]+/)
-          .filter(Boolean)
-          .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-          .join(" ");
-        const summary =
-          log.details?.trim() ||
-          `${actorName} (${actorRole}) performed ${actionLabel} on ${targetLabel}`;
-        return {
-          id: `audit_${log.id}`,
-          source: "AUDIT",
-          action: log.action,
-          actionLabel,
-          actorName,
-          actorRole,
-          targetLabel,
-          summary,
-          title: actionLabel,
-          description: summary,
-          timestamp: log.timestamp,
-          metadata: {
-            category: log.category,
-            severity: log.severity,
-            targetEntity: log.targetEntity,
-            targetId: log.targetId,
-          },
-        };
-      }),
-      ...notifications.map((n) => ({
-        id: `notification_${n.id}`,
-        source: "NOTIFICATION",
-        action: n.type,
-        title: n.title,
-        description: n.message,
-        timestamp: n.createdAt,
+    const dispatcherIds = Array.from(
+      new Set(
+        assignments
+          .map((a) => a.assignedByDispatcherId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    const dispatcherUsers =
+      dispatcherIds.length > 0 && typeof prisma.user?.findMany === "function"
+        ? await prisma.user.findMany({
+            where: { id: { in: dispatcherIds } },
+            select: { id: true, name: true },
+          })
+        : [];
+    const dispatcherNameMap = new Map(
+      dispatcherUsers.map((u) => [u.id, u.name?.trim() || "Dispatcher"])
+    );
+
+    const assignmentEvents = assignments.map((a) => {
+      const techName = a.technician?.user?.name?.trim() || a.technician?.employeeId || "Technician";
+      const orderNumber = a.workOrder?.orderNumber?.trim() || a.workOrderId;
+      const actorName =
+        (a.assignedByDispatcherId &&
+          dispatcherNameMap.get(a.assignedByDispatcherId)) ||
+        "Dispatcher";
+      const actionLabel =
+        a.action === "ASSIGNED"
+          ? "Work Order Assigned"
+          : `Work Order ${a.action.charAt(0) + a.action.slice(1).toLowerCase()}`;
+      const summary = `${a.action === "ASSIGNED" ? "Assigned" : toActionLabel(a.action)} ${techName} to ${orderNumber}`;
+      return {
+        id: `assignment_${a.id}`,
+        source: "ASSIGNMENT",
+        action: a.action,
+        actionLabel,
+        actorName,
+        actorRole: "DISPATCHER",
+        targetLabel: orderNumber || null,
+        targetId: orderNumber || null,
+        summary,
+        title: actionLabel,
+        description: summary,
+        severity: "INFO",
+        createdAt: a.createdAt,
+        timestamp: a.createdAt,
         metadata: {
-          userId: n.userId,
-          link: n.link,
-          read: n.read,
+          workOrderId: a.workOrderId,
+          technicianId: a.technicianId,
+          matchScoreSnapshot: a.matchScoreSnapshot,
         },
-      })),
-    ]
-      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-      .slice(0, limit);
+      };
+    });
+
+    const auditEvents = auditLogs.map((log) => {
+      const formatted = formatAuditLogRecord(log, {
+        idPrefix: "audit_",
+        source: "AUDIT",
+      });
+      return {
+        ...formatted,
+        title: formatted.actionLabel,
+        description: formatted.summary,
+        metadata: {
+          category: log.category,
+          severity: log.severity,
+          targetEntity: log.targetEntity,
+          targetId: log.targetId,
+        },
+      };
+    });
+
+    const operationalNotificationEvents = notifications
+      .filter(
+        (n) =>
+          !SUPPRESSED_AUDIT_NOTIFICATION_TYPES.has(
+            (n.type || "").trim().toUpperCase()
+          )
+      )
+      .map((n) => formatNotificationAuditEntry(n));
+
+    const events = deduplicateAuditEvents([
+      ...assignmentEvents,
+      ...auditEvents,
+      ...operationalNotificationEvents,
+    ]).slice(0, limit);
 
     return res.status(200).json({ data: events, events });
   } catch (err) {

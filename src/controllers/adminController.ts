@@ -10,6 +10,10 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 import { createNotificationIfNotSelf } from "../services/notificationService";
+import {
+  deduplicateAuditEvents,
+  formatAuditLogRecord,
+} from "../utils/auditFormatter";
 
 const updateUserRoleSchema = z
   .object({
@@ -244,11 +248,34 @@ export async function reviewVerification(
     const result = await prisma.$transaction(async (tx) => {
       const existing = await tx.technicianVerification.findUnique({
         where: { id },
-        include: { technician: { select: { userId: true } } },
+        include: {
+          technician: {
+            select: {
+              userId: true,
+              licenseExpiryDate: true,
+              employeeId: true,
+              user: { select: { name: true } },
+            },
+          },
+        },
       });
 
       if (!existing) {
         return { errorStatus: 404, error: "Verification record not found." } as const;
+      }
+
+      if (
+        status === "VERIFIED" &&
+        existing.technician?.licenseExpiryDate &&
+        new Date(existing.technician.licenseExpiryDate).getTime() < Date.now()
+      ) {
+        const dateLabel = new Date(existing.technician.licenseExpiryDate)
+          .toISOString()
+          .slice(0, 10);
+        return {
+          errorStatus: 400,
+          error: `Cannot approve expired credential (expired on ${dateLabel}).`,
+        } as const;
       }
 
       const now = new Date();
@@ -280,19 +307,26 @@ export async function reviewVerification(
         select: { name: true },
       });
 
+      const actorName = actor?.name?.trim() || req.user!.email || "Admin";
+      const techName =
+        existing.technician?.user?.name?.trim() ||
+        existing.technician?.employeeId ||
+        "TechnicianVerification";
+
       await tx.auditLog.create({
         data: {
           actorId,
-          actorName: actor?.name ?? req.user!.email,
+          actorName,
           actorRole: req.user!.role as Role,
           category: AuditCategory.VERIFICATION,
           action: `TECHNICIAN_VERIFICATION_${status}`,
-          targetEntity: "TechnicianVerification",
+          targetEntity: techName,
           targetId: id,
-          severity: AuditSeverity.INFO,
+          severity:
+            status === "VERIFIED" ? AuditSeverity.INFO : AuditSeverity.WARNING,
           details: notes
-            ? `Verification ${status.toLowerCase()}: ${notes}`
-            : `Verification ${status.toLowerCase()}`,
+            ? `${actorName} ${status === "VERIFIED" ? "approved" : "rejected"} credential for ${techName}: ${notes}`
+            : `${actorName} ${status === "VERIFIED" ? "approved" : "rejected"} credential for ${techName}`,
         },
       });
 
@@ -382,27 +416,9 @@ export async function listAuditLogs(
       }),
     ]);
 
-    const enrichedLogs = auditLogs.map((log) => {
-      const actorName = log.actorName?.trim() || "System";
-      const actorRole = log.actorRole || "SYSTEM";
-      const targetLabel = log.targetEntity?.trim() || log.category;
-      const actionLabel = log.action
-        .split(/[_\s]+/)
-        .filter(Boolean)
-        .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-        .join(" ");
-      const summary =
-        log.details?.trim() ||
-        `${actorName} (${actorRole}) performed ${actionLabel} on ${targetLabel}`;
-      return {
-        ...log,
-        actorName,
-        actorRole,
-        targetLabel,
-        actionLabel,
-        summary,
-      };
-    });
+    const enrichedLogs = deduplicateAuditEvents(
+      auditLogs.map((log) => formatAuditLogRecord(log))
+    );
 
     return res.status(200).json({
       ...buildPaginatedResponse(enrichedLogs, total, page, limit),
