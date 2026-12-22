@@ -2,7 +2,7 @@ import { buildSystemPrompt, SupportedLanguage } from "./systemPrompt";
 import { isCasualGreetingOrSmallTalk, retrieveRagChunks } from "./ragStore";
 import { AgentRole, canInvokeTool, getAllowedToolsForRole, ToolName } from "./rbac";
 import { executeTool, ToolResult } from "./tools";
-import { checkInputGuardrail, sanitizeOutput } from "./guardrails";
+import { checkInputGuardrail, getConfidentialRefusal, sanitizeOutput } from "./guardrails";
 import { ChatRouteType, createTraceId, recordChatTrace } from "./observability";
 
 export interface ChatHistoryItem {
@@ -480,6 +480,9 @@ function buildFollowUpExplanation(
     : `Regarding my previous message ("${snippet}"), which part would you like clarified—coverage plan rules, arrival SLAs, billing, or a specific work order?`;
 }
 
+const FOLLOW_UP_QUERY_REGEX =
+  /^(?:why|how|explain|elaborate|clarify|details?|more|tell\s+me\s+more|what\s+about\s+that|keno|kivabe|bistarito|aro\s+bolo|eta\s+ki|mane\s+ki|what\s*\?*|\?+|কেন|কিভাবে|বিস্তারিত|আর[োও]\s*বল[োও]?|এটা\s*ক[িী]|মানে\s*ক[িী]|বুঝি(?:য়ে|য়ে)\s*বল[োও]?)[?!.\s]*$/i;
+
 function buildConciseFallbackReply(
   message: string,
   language: SupportedLanguage,
@@ -489,31 +492,35 @@ function buildConciseFallbackReply(
 ): string {
   const trimmed = message.trim().toLowerCase();
   const replyInBn = prefersBanglaReply(message, language);
+  const replyLang: SupportedLanguage = replyInBn ? "bn" : "en";
   const lastAssistantMessage = [...history]
     .reverse()
     .find((h) => h.role === "assistant")?.content;
 
-  if (
-    !toolContext &&
-    lastAssistantMessage &&
-    /^(why|how|explain|keno|what\s*\?*|\?+)$/i.test(trimmed)
-  ) {
-    return buildFollowUpExplanation(lastAssistantMessage, language, ragChunks, toolContext);
+  if (!toolContext && lastAssistantMessage && FOLLOW_UP_QUERY_REGEX.test(trimmed)) {
+    return buildFollowUpExplanation(lastAssistantMessage, replyLang, ragChunks, toolContext);
   }
 
   if (!toolContext) {
     if (
       isCasualGreetingOrSmallTalk(message) ||
-      /^(hi|hello|hey|assalamu|salam|kemon|ki obostha|bhai|apu|help|ar kichu|aro kichu)\b/i.test(
-        trimmed
-      )
+      (ragChunks.length === 0 &&
+        history.length === 0 &&
+        /^(hi|hello|hey|assalamu|salam|kemon|ki obostha|bhai|apu|help|ar kichu|aro kichu)\b/i.test(
+          trimmed
+        ))
     ) {
       return replyInBn
         ? "হ্যালো! ভালো আছি—আজ VoltOps নিয়ে কীভাবে সাহায্য করতে পারি? আপনার প্ল্যান, ওয়ার্ক অর্ডার বা যেকোনো প্রশ্ন করতে পারেন।"
         : "Hey! Doing great—how can I help with VoltOps today? Feel free to ask about a plan, work order, or anything else.";
     }
 
-    if (/^(thanks|thank you|thx|ok|okay|hmm|hm|bye|ধন্যবাদ)\b/i.test(trimmed)) {
+    if (
+      ragChunks.length === 0 &&
+      /^(thanks|thank you|thx|ok|okay|hmm|hm|bye|ধন্যবাদ)(?:\s+(?:you|bhai|apu|so\s+much))?[?!.\s]*$/i.test(
+        trimmed
+      )
+    ) {
       return replyInBn
         ? "স্বাগতম! VoltOps নিয়ে আরও কিছু জানার থাকলে নির্দ্বিধায় জিজ্ঞেস করুন।"
         : "You're welcome! Let me know anytime if you need help with VoltOps.";
@@ -532,6 +539,9 @@ function buildConciseFallbackReply(
     }
 
     if (ragChunks.length === 0) {
+      if (lastAssistantMessage) {
+        return buildFollowUpExplanation(lastAssistantMessage, replyLang, ragChunks, toolContext);
+      }
       return replyInBn
         ? "আজ VoltOps নিয়ে আপনাকে কীভাবে সাহায্য করতে পারি? আপনার প্রশ্নটি একটু বিস্তারিত বলুন।"
         : "How can I help with VoltOps today? Tell me what you're looking for and I'll point you in the right direction.";
@@ -558,9 +568,11 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
   const guardrail = checkInputGuardrail(req.message);
   if (!guardrail.allowed) {
     const blockedReply =
-      language === "bn"
-        ? "দুঃখিত, নিরাপত্তা নীতির কারণে এই অনুরোধটি প্রক্রিয়া করা সম্ভব নয়।"
-        : guardrail.reason ?? "Request blocked by security policy.";
+      guardrail.category === "confidential"
+        ? getConfidentialRefusal(language)
+        : language === "bn"
+          ? "দুঃখিত, নিরাপত্তা নীতির কারণে এই অনুরোধটি প্রক্রিয়া করা সম্ভব নয়।"
+          : guardrail.reason ?? "Request blocked by security policy.";
     recordChatTrace({
       traceId,
       role: req.role,
@@ -619,6 +631,10 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
       .map((h) => h.content)
       .join(" ");
     ragChunks = retrieveRagChunks(recentHistoryQuery, 3);
+    if (ragChunks.length === 0 && history.length > 2) {
+      const fullHistoryQuery = history.map((h) => h.content).join(" ");
+      ragChunks = retrieveRagChunks(fullHistoryQuery, 3);
+    }
   }
   const ragContext = ragChunks
     .map((c) => (language === "bn" ? c.contentBn : c.content))
