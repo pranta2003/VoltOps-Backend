@@ -10,6 +10,11 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
+import { CANONICAL_TRADES } from "../constants/trades";
+import {
+  createNotificationIfNotSelf,
+  notifyUsersByRole,
+} from "../services/notificationService";
 
 const updateMyStatusSchema = z.object({
   status: z.enum(["AVAILABLE", "BUSY", "OFF_DUTY"]),
@@ -177,35 +182,178 @@ export async function updateMyTechnicianStatus(
   }
 }
 
+const TECHNICIAN_STATUS_ALIASES: Record<string, TechnicianStatus> = {
+  AVAILABLE: TechnicianStatus.AVAILABLE,
+  BUSY: TechnicianStatus.UNAVAILABLE,
+  UNAVAILABLE: TechnicianStatus.UNAVAILABLE,
+  ON_JOB: TechnicianStatus.ON_JOB,
+  ONJOB: TechnicianStatus.ON_JOB,
+  TRAVELLING: TechnicianStatus.TRAVELLING,
+  TRAVELING: TechnicianStatus.TRAVELLING,
+  BREAK: TechnicianStatus.BREAK,
+  ON_BREAK: TechnicianStatus.BREAK,
+  OFF_DUTY: TechnicianStatus.OFF_DUTY,
+  OFFDUTY: TechnicianStatus.OFF_DUTY,
+  ON_LEAVE: TechnicianStatus.ON_LEAVE,
+  ONLEAVE: TechnicianStatus.ON_LEAVE,
+};
+
+function normalizeAvailabilityStatus(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const key = trimmed.toUpperCase().replace(/[\s-]+/g, "_");
+  return TECHNICIAN_STATUS_ALIASES[key] ?? trimmed;
+}
+
+function normalizePrimaryTrade(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  const matched = CANONICAL_TRADES.find(
+    (t) => t.toLowerCase() === trimmed.toLowerCase()
+  );
+  return matched ?? trimmed;
+}
+
+function normalizeSkillsInput(raw: unknown): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (Array.isArray(raw)) {
+    return raw
+      .map((s) => (typeof s === "string" ? s.trim() : ""))
+      .filter(Boolean);
+  }
+  if (typeof raw === "string") {
+    return raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return undefined;
+}
+
+function normalizeTechnicianBody(raw: unknown): Record<string, unknown> {
+  const body =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const rawName = body.name ?? body.fullName;
+  const rawStatus = body.status ?? body.availabilityStatus;
+  const rawHub = body.hub ?? body.zone;
+  const rawTrade = body.primaryTrade ?? body.trade ?? body.department;
+  const rawCert = body.certificationName ?? body.licenseName;
+  const rawExpiry = body.licenseExpiryDate;
+
+  const normalized: Record<string, unknown> = {
+    ...body,
+    name: typeof rawName === "string" ? rawName.trim() : rawName,
+    email: typeof body.email === "string" ? body.email.trim().toLowerCase() : body.email,
+    phone: typeof body.phone === "string" ? body.phone.trim() : body.phone,
+    hub: typeof rawHub === "string" ? rawHub.trim() : rawHub,
+    zone: typeof body.zone === "string" ? body.zone.trim() : body.zone,
+    primaryTrade: normalizePrimaryTrade(rawTrade),
+    certificationName:
+      typeof rawCert === "string" ? rawCert.trim() || undefined : rawCert,
+    certificationTier:
+      typeof body.certificationTier === "string"
+        ? body.certificationTier.trim() || undefined
+        : body.certificationTier,
+    licenseExpiryDate:
+      typeof rawExpiry === "string"
+        ? rawExpiry.trim() || null
+        : rawExpiry ?? null,
+    skills: normalizeSkillsInput(body.skills),
+  };
+
+  const normalizedStatus = normalizeAvailabilityStatus(rawStatus);
+  if (normalizedStatus !== undefined) {
+    normalized.status = normalizedStatus;
+  } else {
+    delete normalized.status;
+  }
+
+  return normalized;
+}
+
+const technicianStatusSchema = z.nativeEnum(TechnicianStatus, {
+  errorMap: () => ({
+    message:
+      "Invalid availabilityStatus. Allowed: Available, Busy, On Job, Travelling, Break, Off Duty, On Leave, Unavailable.",
+  }),
+});
+
+const licenseExpirySchema = z
+  .string()
+  .nullable()
+  .optional()
+  .refine(
+    (val) => {
+      if (!val) return true;
+      const d = new Date(val);
+      return !Number.isNaN(d.getTime());
+    },
+    { message: "Invalid licenseExpiryDate. Use YYYY-MM-DD or ISO date format." }
+  );
+
 const createPassportSchema = z.object({
-  name: z.string().min(2),
-  email: z.string().email(),
-  password: z.string().min(6).optional(),
-  phone: z.string().min(3),
+  name: z
+    .string({ required_error: "Name (or fullName) is required." })
+    .min(2, "Name must be at least 2 characters."),
+  email: z
+    .string({ required_error: "Email is required." })
+    .email("Please enter a valid email address."),
+  password: z
+    .string()
+    .min(6, "Password must be at least 6 characters.")
+    .optional(),
+  phone: z
+    .string()
+    .min(3, "Phone must be at least 3 characters.")
+    .optional()
+    .or(z.literal("")),
   hub: z.string().min(1).optional(),
   zone: z.string().min(1).optional(),
-  primaryTrade: z.string().min(1),
+  primaryTrade: z
+    .string({ required_error: "primaryTrade is required." })
+    .min(1, "primaryTrade cannot be empty."),
   licenseName: z.string().optional(),
   certificationName: z.string().optional(),
   certificationTier: z.string().optional(),
-  licenseExpiryDate: z.string().optional(),
+  licenseExpiryDate: licenseExpirySchema,
   skills: z.array(z.string()).optional(),
-  status: z.enum(["AVAILABLE", "BUSY", "OFF_DUTY", "ON_LEAVE"]).optional(),
+  status: technicianStatusSchema.optional(),
 });
 
 const updatePassportSchema = z.object({
-  name: z.string().min(2).optional(),
-  phone: z.string().min(3).optional(),
+  name: z.string().min(2, "Name must be at least 2 characters.").optional(),
+  phone: z.string().min(3).optional().or(z.literal("")),
   hub: z.string().min(1).optional(),
   zone: z.string().min(1).optional(),
   primaryTrade: z.string().min(1).optional(),
   licenseName: z.string().optional(),
   certificationName: z.string().optional(),
   certificationTier: z.string().optional(),
-  licenseExpiryDate: z.string().nullable().optional(),
+  licenseExpiryDate: licenseExpirySchema,
   skills: z.array(z.string()).optional(),
-  status: z.enum(["AVAILABLE", "BUSY", "OFF_DUTY", "ON_LEAVE"]).optional(),
+  status: technicianStatusSchema.optional(),
 });
+
+function formatZodValidationError(error: z.ZodError) {
+  const errors: Record<string, string[]> = {};
+  for (const issue of error.issues) {
+    const key = issue.path.join(".") || "_root";
+    if (!errors[key]) errors[key] = [];
+    errors[key].push(issue.message);
+  }
+  const first = error.issues[0];
+  const message = first
+    ? `${first.path.length > 0 ? `${first.path.join(".")}: ` : ""}${first.message}`
+    : "Invalid technician payload";
+  return {
+    error: message,
+    message,
+    errors,
+    details: error.flatten(),
+  };
+}
 
 // ----------------------------------------------------------------------------
 // POST /api/technicians (DISPATCHER / ADMIN)
@@ -216,12 +364,10 @@ export async function createTechnicianPassport(
   next: NextFunction
 ) {
   try {
-    const parsed = createPassportSchema.safeParse(req.body);
+    const normalizedBody = normalizeTechnicianBody(req.body);
+    const parsed = createPassportSchema.safeParse(normalizedBody);
     if (!parsed.success) {
-      return res.status(400).json({
-        error: "Invalid technician passport payload",
-        details: parsed.error.flatten(),
-      });
+      return res.status(400).json(formatZodValidationError(parsed.error));
     }
 
     const data = parsed.data;
@@ -229,17 +375,24 @@ export async function createTechnicianPassport(
       where: { email: data.email.toLowerCase() },
     });
     if (existing) {
-      return res.status(409).json({ error: "Email is already registered." });
+      const msg = `A user with email '${data.email}' is already registered.`;
+      return res.status(409).json({ error: msg, message: msg });
     }
 
     const passwordHash = await bcrypt.hash(data.password ?? "VoltOpsTech123!", 10);
     const employeeId = `TECH-${Date.now().toString().slice(-6)}`;
-    const branch = data.hub ?? data.zone ?? "Central Hub";
-    const certification =
-      data.certificationName ?? data.licenseName ?? "Standard Electrical";
+    const branch = data.hub || data.zone || "Central Hub";
+    const certification = data.certificationName || data.licenseName || undefined;
     const expiryDate = data.licenseExpiryDate
       ? new Date(data.licenseExpiryDate)
       : null;
+
+    const mergedSkills = Array.from(
+      new Set([data.primaryTrade, ...(data.skills ?? [])].map((s) => s.trim()).filter(Boolean))
+    );
+
+    const defaultCertExpiry = new Date();
+    defaultCertExpiry.setFullYear(defaultCertExpiry.getFullYear() + 1);
 
     const created = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
@@ -257,8 +410,14 @@ export async function createTechnicianPassport(
           userId: user.id,
           employeeId,
           branch,
+          currentArea: data.zone || branch,
+          department: data.primaryTrade,
+          designation: data.certificationTier || null,
+          licenseNumber: certification || null,
+          issuingAuthority: data.certificationTier || null,
+          licenseExpiryDate: expiryDate,
           skills: {
-            create: (data.skills ?? [data.primaryTrade]).map((name) => ({
+            create: mergedSkills.map((name) => ({
               skill: {
                 connectOrCreate: {
                   where: { name },
@@ -267,7 +426,24 @@ export async function createTechnicianPassport(
               },
             })),
           },
-          status: (data.status as TechnicianStatus) ?? TechnicianStatus.AVAILABLE,
+          ...(certification
+            ? {
+                certifications: {
+                  create: [
+                    {
+                      certification: {
+                        connectOrCreate: {
+                          where: { name: certification },
+                          create: { name: certification },
+                        },
+                      },
+                      expiryDate: expiryDate ?? defaultCertExpiry,
+                    },
+                  ],
+                },
+              }
+            : {}),
+          status: data.status ?? TechnicianStatus.AVAILABLE,
         },
         include: {
           user: {
@@ -276,11 +452,50 @@ export async function createTechnicianPassport(
         },
       });
 
-      return profile;
+      return { profile, userId: user.id };
     });
 
-    return res.status(201).json({ technician: created });
-  } catch (err) {
+    const actorId = req.user?.userId ?? null;
+    await notifyUsersByRole(prisma, {
+      role: Role.ADMIN,
+      actorId,
+      type: "VERIFICATION_NEEDED",
+      title: "Technician Verification Needed",
+      message: `${data.name} (${branch} — ${data.primaryTrade}) was added and requires credential verification.`,
+      link: "/admin/verifications",
+    }).catch(() => {});
+
+    if (expiryDate) {
+      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+      if (expiryDate.getTime() - Date.now() <= thirtyDaysMs) {
+        await createNotificationIfNotSelf(prisma, {
+          recipientId: created.userId,
+          actorId,
+          type: "CREDENTIAL_EXPIRING",
+          title: "Credential Expiry Alert",
+          message: `Your license/certification${certification ? ` (${certification})` : ""} expires on ${expiryDate.toISOString().slice(0, 10)}.`,
+          link: "/technician",
+        }).catch(() => {});
+        await notifyUsersByRole(prisma, {
+          role: Role.ADMIN,
+          actorId,
+          type: "CREDENTIAL_EXPIRING",
+          title: "Technician Credential Expiry Alert",
+          message: `${data.name}'s credential${certification ? ` (${certification})` : ""} expires on ${expiryDate.toISOString().slice(0, 10)}.`,
+          link: "/admin/verifications",
+        }).catch(() => {});
+      }
+    }
+
+    return res.status(201).json({ technician: created.profile });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const target = Array.isArray(err?.meta?.target)
+        ? err.meta.target.join(", ")
+        : "record";
+      const msg = `Duplicate ${target}: a technician with these details already exists.`;
+      return res.status(409).json({ error: msg, message: msg });
+    }
     next(err);
   }
 }
@@ -295,12 +510,65 @@ export async function updateTechnicianPassport(
 ) {
   try {
     const { id } = req.params;
-    const parsed = updatePassportSchema.safeParse(req.body);
+    const rawBody =
+      req.body && typeof req.body === "object"
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const partialNormalized: Record<string, unknown> = {};
+    if (rawBody.name !== undefined || rawBody.fullName !== undefined) {
+      const n = rawBody.name ?? rawBody.fullName;
+      partialNormalized.name = typeof n === "string" ? n.trim() : n;
+    }
+    if (rawBody.phone !== undefined) {
+      partialNormalized.phone =
+        typeof rawBody.phone === "string" ? rawBody.phone.trim() : rawBody.phone;
+    }
+    if (rawBody.hub !== undefined) {
+      partialNormalized.hub =
+        typeof rawBody.hub === "string" ? rawBody.hub.trim() : rawBody.hub;
+    }
+    if (rawBody.zone !== undefined) {
+      partialNormalized.zone =
+        typeof rawBody.zone === "string" ? rawBody.zone.trim() : rawBody.zone;
+    }
+    if (
+      rawBody.primaryTrade !== undefined ||
+      rawBody.trade !== undefined ||
+      rawBody.department !== undefined
+    ) {
+      partialNormalized.primaryTrade = normalizePrimaryTrade(
+        rawBody.primaryTrade ?? rawBody.trade ?? rawBody.department
+      );
+    }
+    if (rawBody.certificationName !== undefined || rawBody.licenseName !== undefined) {
+      const cert = rawBody.certificationName ?? rawBody.licenseName;
+      partialNormalized.certificationName =
+        typeof cert === "string" ? cert.trim() : cert;
+    }
+    if (rawBody.certificationTier !== undefined) {
+      partialNormalized.certificationTier =
+        typeof rawBody.certificationTier === "string"
+          ? rawBody.certificationTier.trim()
+          : rawBody.certificationTier;
+    }
+    if (rawBody.licenseExpiryDate !== undefined) {
+      partialNormalized.licenseExpiryDate =
+        typeof rawBody.licenseExpiryDate === "string"
+          ? rawBody.licenseExpiryDate.trim() || null
+          : rawBody.licenseExpiryDate;
+    }
+    if (rawBody.skills !== undefined) {
+      partialNormalized.skills = normalizeSkillsInput(rawBody.skills);
+    }
+    if (rawBody.status !== undefined || rawBody.availabilityStatus !== undefined) {
+      partialNormalized.status = normalizeAvailabilityStatus(
+        rawBody.status ?? rawBody.availabilityStatus
+      );
+    }
+
+    const parsed = updatePassportSchema.safeParse(partialNormalized);
     if (!parsed.success) {
-      return res.status(400).json({
-        error: "Invalid passport update payload",
-        details: parsed.error.flatten(),
-      });
+      return res.status(400).json(formatZodValidationError(parsed.error));
     }
 
     const existing = await prisma.technicianProfile.findUnique({
@@ -324,7 +592,29 @@ export async function updateTechnicianPassport(
         where: { id },
         data: {
           ...(data.hub !== undefined || data.zone !== undefined
-            ? { branch: data.hub ?? data.zone }
+            ? {
+                branch: data.hub ?? data.zone,
+                ...(data.zone !== undefined ? { currentArea: data.zone } : {}),
+              }
+            : {}),
+          ...(data.primaryTrade !== undefined
+            ? { department: data.primaryTrade }
+            : {}),
+          ...(data.certificationTier !== undefined
+            ? {
+                designation: data.certificationTier,
+                issuingAuthority: data.certificationTier,
+              }
+            : {}),
+          ...(data.certificationName !== undefined || data.licenseName !== undefined
+            ? { licenseNumber: data.certificationName ?? data.licenseName }
+            : {}),
+          ...(data.licenseExpiryDate !== undefined
+            ? {
+                licenseExpiryDate: data.licenseExpiryDate
+                  ? new Date(data.licenseExpiryDate)
+                  : null,
+              }
             : {}),
           ...(data.skills !== undefined
             ? {
@@ -341,9 +631,7 @@ export async function updateTechnicianPassport(
                 },
               }
             : {}),
-          ...(data.status !== undefined
-            ? { status: data.status as TechnicianStatus }
-            : {}),
+          ...(data.status !== undefined ? { status: data.status } : {}),
         },
         include: {
           user: {
