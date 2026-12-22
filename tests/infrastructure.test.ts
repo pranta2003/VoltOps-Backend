@@ -116,15 +116,14 @@ describe("Stage 6: Production Infrastructure", () => {
   });
 
   describe("GET /api/health", () => {
-    it("includes redis and readReplica fields", async () => {
+    it("returns 200 with status, uptime, timestamp, and no-store cache header", async () => {
       const app = createApp();
       const res = await request(app).get("/api/health");
 
       expect(res.status).toBe(200);
       expect(res.body.status).toBe("ok");
-      expect(res.body.database).toBe("connected");
-      expect(res.body.redis).toBe("disabled");
-      expect(res.body.readReplica).toBe("disabled");
+      expect(typeof res.body.uptime).toBe("number");
+      expect(typeof res.body.timestamp).toBe("string");
       expect(res.headers["cache-control"]).toBe("no-store");
     });
   });

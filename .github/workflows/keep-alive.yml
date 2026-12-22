@@ -10,4 +10,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Render health endpoint
-        run: curl -fsS --max-time 30 https://voltops-backend.onrender.com/api/health > /dev/null
+        shell: bash
+        run: |
+          URL="https://voltops-backend.onrender.com/api/health"
+          MAX_ATTEMPTS=6
+          SLEEP_SECONDS=15
+
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            curl_exit=0
+            result=$(curl -sS -o /dev/null --connect-timeout 15 --max-time 60 -w "HTTP %{http_code} in %{time_total}s\n" "$URL") || curl_exit=$?
+            echo "Attempt ${attempt}/${MAX_ATTEMPTS}: ${result:-HTTP 000 in 0s}"
+
+            if [ "$curl_exit" -eq 0 ] && [[ "$result" == "HTTP 200 "* ]]; then
+              exit 0
+            fi
+
+            if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+              sleep "$SLEEP_SECONDS"
+            fi
+          done
+
+          echo "Render keep-alive failed after ${MAX_ATTEMPTS} attempts."
+          exit 1
