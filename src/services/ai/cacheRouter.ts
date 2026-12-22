@@ -1,5 +1,5 @@
 import { buildSystemPrompt, SupportedLanguage } from "./systemPrompt";
-import { retrieveRagChunks } from "./ragStore";
+import { isCasualGreetingOrSmallTalk, retrieveRagChunks } from "./ragStore";
 import { AgentRole, canInvokeTool, getAllowedToolsForRole, ToolName } from "./rbac";
 import { executeTool, ToolResult } from "./tools";
 import { checkInputGuardrail, sanitizeOutput } from "./guardrails";
@@ -447,10 +447,15 @@ async function callFallbackProvider(
 function isConversationalOrMeta(message: string): boolean {
   const trimmed = message.trim().toLowerCase();
   if (!trimmed || trimmed === "?" || trimmed.length <= 3) return true;
-  if (/^(what|why|how|explain)\s*\?*$/i.test(trimmed)) return true;
+  if (isCasualGreetingOrSmallTalk(message)) return true;
+  if (/^(what|why|how|explain|keno)\s*\?*$/i.test(trimmed)) return true;
   return /^(hi|hello|hey|assalamu|salam|kemon|ki obostha|help|ar kichu|aro kichu|why|late|same message|upset|sorry|thanks|thank you|ok|okay|hmm|hm|bhai|apu)\b/i.test(
     trimmed
   );
+}
+
+function prefersBanglaReply(message: string, language: SupportedLanguage): boolean {
+  return language === "bn" || /[\u0980-\u09FF]/.test(message);
 }
 
 function buildFollowUpExplanation(
@@ -483,6 +488,7 @@ function buildConciseFallbackReply(
   history: ChatHistoryItem[] = []
 ): string {
   const trimmed = message.trim().toLowerCase();
+  const replyInBn = prefersBanglaReply(message, language);
   const lastAssistantMessage = [...history]
     .reverse()
     .find((h) => h.role === "assistant")?.content;
@@ -497,31 +503,38 @@ function buildConciseFallbackReply(
 
   if (!toolContext) {
     if (
+      isCasualGreetingOrSmallTalk(message) ||
       /^(hi|hello|hey|assalamu|salam|kemon|ki obostha|bhai|apu|help|ar kichu|aro kichu)\b/i.test(
         trimmed
       )
     ) {
-      return language === "bn"
-        ? "হ্যালো! আমি VoltOps অ্যাসিস্ট্যান্ট। আপনার প্ল্যান, ওয়ার্ক অর্ডার বা ব্রেকডাউন রিপোর্ট নিয়ে কীভাবে সাহায্য করতে পারি?"
-        : "Hi there! I'm the VoltOps assistant. How can I help with your coverage plan, work order, or service request today?";
+      return replyInBn
+        ? "হ্যালো! ভালো আছি—আজ VoltOps নিয়ে কীভাবে সাহায্য করতে পারি? আপনার প্ল্যান, ওয়ার্ক অর্ডার বা যেকোনো প্রশ্ন করতে পারেন।"
+        : "Hey! Doing great—how can I help with VoltOps today? Feel free to ask about a plan, work order, or anything else.";
+    }
+
+    if (/^(thanks|thank you|thx|ok|okay|hmm|hm|bye|ধন্যবাদ)\b/i.test(trimmed)) {
+      return replyInBn
+        ? "স্বাগতম! VoltOps নিয়ে আরও কিছু জানার থাকলে নির্দ্বিধায় জিজ্ঞেস করুন।"
+        : "You're welcome! Let me know anytime if you need help with VoltOps.";
     }
 
     if (/\b(late|same message|upset|repeat|repeating|bot)\b/i.test(trimmed)) {
-      return language === "bn"
+      return replyInBn
         ? "দুঃখিত, দেরি বা একই উত্তর পাওয়ার জন্য। আপনি আপনার প্রশ্নটি সংক্ষেপে বলুন—আমি সরাসরি সাহায্য করছি।"
         : "Sorry about the delay or repeated reply. Tell me what you need—like a plan comparison, SLA check, or work order status—and I'll give you a direct answer.";
     }
 
     if (/^(why|\?|keno|what\s*\?*)$/i.test(trimmed)) {
-      return language === "bn"
-        ? "আপনি কি VoltOps প্ল্যান, SLA, বা আপনার কোনো সার্ভিস রিকোয়েস্ট সম্পর্কে জানতে চাচ্ছেন? একটু নির্দিষ্ট করে বললে আমি দ্রুত সাহায্য করতে পারব।"
-        : "Could you share a bit more detail? I can help with VoltOps plans, arrival SLAs, supported trades, or your work order status.";
+      return replyInBn
+        ? "আপনি কোন বিষয়টি নিয়ে সাহায্য চাচ্ছেন একটু বলবেন? VoltOps সম্পর্কিত যেকোনো প্রশ্ন করতে পারেন।"
+        : "Hey! Could you share a bit more detail on what you'd like help with? Feel free to ask anything about VoltOps.";
     }
 
     if (ragChunks.length === 0) {
-      return language === "bn"
-        ? "আমি VoltOps প্ল্যান, ফিজিক্যাল অ্যারাইভাল SLA, সার্ভিস ক্যাটাগরি এবং ব্রেকডাউন রিপোর্ট নিয়ে সাহায্য করতে পারি। আপনি কোন বিষয়টি জানতে চান?"
-        : "I can help with VoltOps coverage plans, arrival SLAs, supported trades, or reporting a breakdown. What would you like to know?";
+      return replyInBn
+        ? "আজ VoltOps নিয়ে আপনাকে কীভাবে সাহায্য করতে পারি? আপনার প্রশ্নটি একটু বিস্তারিত বলুন।"
+        : "How can I help with VoltOps today? Tell me what you're looking for and I'll point you in the right direction.";
     }
   }
 
@@ -600,7 +613,7 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
   }
 
   let ragChunks = retrieveRagChunks(req.message, 3);
-  if (ragChunks.length === 0 && history.length > 0) {
+  if (ragChunks.length === 0 && history.length > 0 && !isCasualGreetingOrSmallTalk(req.message)) {
     const recentHistoryQuery = history
       .slice(-2)
       .map((h) => h.content)
