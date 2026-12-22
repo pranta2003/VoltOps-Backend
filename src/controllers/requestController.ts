@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import {
   PrismaClient,
+  Role,
   ServiceRequestPriority,
   ServiceRequestStatus,
   SubscriptionStatus,
@@ -8,24 +9,31 @@ import {
 import { z } from "zod";
 import { canonicalTradeSchema } from "../constants/trades";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
+import { notifyUsersByRole } from "../services/notificationService";
+import {
+  formatWorkOrderForCustomer,
+  resolveDispatcherMap,
+} from "../services/customerContactSanitizer";
 
 const prisma = new PrismaClient();
 
 const WORK_ORDER_SELECT = {
   id: true,
   orderNumber: true,
+  category: true,
   status: true,
   planCodeSnapshot: true,
   slaDeadline: true,
   assignedTechnicianId: true,
+  assignedByDispatcherId: true,
   completedAt: true,
   dispatcherSignedOff: true,
   dispatcherSignedOffAt: true,
   assignedTechnician: {
     select: {
       id: true,
-      employeeId: true,
       branch: true,
+      status: true,
       department: true,
       designation: true,
       user: {
@@ -50,16 +58,27 @@ const WORK_ORDER_SELECT = {
 
 function attachResolutionSummary<
   T extends { workOrder?: { completionReport?: { workPerformed: string } | null } | null }
->(sr: T): T {
+>(
+  sr: T,
+  role?: string,
+  dispatcherMap?: Map<string, { id: string; name: string; email: string }>
+): T {
   if (!sr.workOrder) return sr;
+  const shapedWorkOrder =
+    role === Role.CUSTOMER && dispatcherMap
+      ? formatWorkOrderForCustomer(sr.workOrder, dispatcherMap)
+      : sr.workOrder;
   return {
     ...sr,
     workOrder: {
-      ...sr.workOrder,
+      ...shapedWorkOrder,
       resolutionSummary: sr.workOrder.completionReport?.workPerformed ?? null,
     },
   };
 }
+
+const emptyStringToUndefined = (val: unknown) =>
+  typeof val === "string" && val.trim() === "" ? undefined : val;
 
 export const createServiceRequestSchema = z.object({
   category: canonicalTradeSchema,
@@ -67,10 +86,20 @@ export const createServiceRequestSchema = z.object({
   problemDescription: z.string().min(5).max(2000),
   priority: z.nativeEnum(ServiceRequestPriority).default(ServiceRequestPriority.MEDIUM),
   facilityAddress: z.string().min(3).max(300),
-  assetId: z.string().cuid().optional(),
-  contactPhone: z.string().min(5).max(30).optional(),
-  idempotencyKey: z.string().min(4).max(120).optional(),
-  customerId: z.string().cuid().optional(),
+  preferredTimeWindow: z.preprocess(
+    emptyStringToUndefined,
+    z.string().trim().max(120).nullable().optional()
+  ),
+  assetId: z.preprocess(emptyStringToUndefined, z.string().cuid().nullable().optional()),
+  contactPhone: z.preprocess(
+    emptyStringToUndefined,
+    z.string().min(5).max(30).nullable().optional()
+  ),
+  idempotencyKey: z.preprocess(
+    emptyStringToUndefined,
+    z.string().min(4).max(120).nullable().optional()
+  ),
+  customerId: z.preprocess(emptyStringToUndefined, z.string().cuid().nullable().optional()),
 });
 
 export async function createServiceRequest(
@@ -228,7 +257,21 @@ export async function createServiceRequest(
       },
     });
 
-    return res.status(201).json({ serviceRequest });
+    await notifyUsersByRole(prisma, {
+      role: Role.DISPATCHER,
+      actorId: userId,
+      type: "SERVICE_REQUEST_NEW",
+      title: `New Service Request ${serviceRequest.trackingNumber}`,
+      message: `${serviceRequest.category} (${serviceRequest.priority}) at ${serviceRequest.facilityAddress}`,
+      link: "/dispatcher/requests",
+    }).catch(() => {});
+
+    return res.status(201).json({
+      serviceRequest: {
+        ...serviceRequest,
+        preferredTimeWindow: req.body.preferredTimeWindow ?? null,
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -284,8 +327,21 @@ export async function listServiceRequests(
       prisma.serviceRequest.count({ where }),
     ]);
 
+    const dispatcherMap =
+      role === Role.CUSTOMER
+        ? await resolveDispatcherMap(
+            prisma,
+            requests.map((r) => r.workOrder?.assignedByDispatcherId)
+          )
+        : undefined;
+
     return res.json(
-      buildPaginatedResponse(requests.map(attachResolutionSummary), total, page, limit)
+      buildPaginatedResponse(
+        requests.map((r) => attachResolutionSummary(r, role, dispatcherMap)),
+        total,
+        page,
+        limit
+      )
     );
   } catch (err) {
     next(err);
@@ -328,7 +384,16 @@ export async function getServiceRequestById(
       }
     }
 
-    return res.json({ serviceRequest: attachResolutionSummary(serviceRequest) });
+    const dispatcherMap =
+      role === Role.CUSTOMER && serviceRequest.workOrder
+        ? await resolveDispatcherMap(prisma, [
+            serviceRequest.workOrder.assignedByDispatcherId,
+          ])
+        : undefined;
+
+    return res.json({
+      serviceRequest: attachResolutionSummary(serviceRequest, role, dispatcherMap),
+    });
   } catch (err) {
     next(err);
   }

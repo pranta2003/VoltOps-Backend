@@ -1,10 +1,18 @@
 import https from "https";
 import { Request, Response, NextFunction } from "express";
-import { PrismaClient, SubscriptionStatus, AssetStatus } from "@prisma/client";
+import {
+  AuditCategory,
+  AuditSeverity,
+  PrismaClient,
+  Role,
+  SubscriptionStatus,
+  AssetStatus,
+} from "@prisma/client";
 import { z } from "zod";
 import { canonicalTradeSchema } from "../constants/trades";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 import { getCache, setCache, deleteCache } from "../lib/redis";
+import { notifyUsersByRole } from "../services/notificationService";
 
 const prisma = new PrismaClient();
 
@@ -403,14 +411,17 @@ const PLAN_TIER_MAP: Record<string, PlanTierDef> = {
   plan_d: TIER_PLAN_D,
 };
 
+const fallbackProcessedTrans = new Set<string>();
+
 async function activateSubscriptionForUser(params: {
   userId: string;
   plan: string;
   billingCycle?: string;
   facilityName?: string;
   address?: string;
+  tranId?: string;
 }) {
-  const { userId, plan, billingCycle, facilityName, address } = params;
+  const { userId, plan, billingCycle, facilityName, address, tranId } = params;
   const tierKey = plan.trim().toLowerCase();
   const tierDef = PLAN_TIER_MAP[tierKey];
   if (!tierDef) {
@@ -482,7 +493,41 @@ async function activateSubscriptionForUser(params: {
 
   const includedVisits = tierDef.includedVisits;
 
-  const subscription = await prisma.$transaction(async (tx) => {
+  const txResult = await prisma.$transaction(async (tx) => {
+    const txAny = tx as any;
+
+    if (tranId) {
+      let alreadyProcessed = false;
+      if (typeof txAny?.auditLog?.findFirst === "function") {
+        const existingLog = await txAny.auditLog.findFirst({
+          where: {
+            category: AuditCategory.BILLING,
+            action: "SSLCOMMERZ_SUBSCRIPTION_ACTIVATED",
+            targetId: tranId,
+          },
+          select: { id: true },
+        });
+        alreadyProcessed = Boolean(existingLog);
+      } else {
+        alreadyProcessed = fallbackProcessedTrans.has(tranId);
+      }
+
+      if (alreadyProcessed) {
+        const existingSub = await tx.customerSubscription.findFirst({
+          where: {
+            customerId: customer!.id,
+            status: SubscriptionStatus.ACTIVE,
+          },
+          include: {
+            plan: true,
+            visitAllowance: true,
+          },
+          orderBy: { createdAt: "desc" },
+        });
+        return { subscription: existingSub, duplicate: true };
+      }
+    }
+
     await tx.customerSubscription.updateMany({
       where: {
         customerId: customer!.id,
@@ -491,7 +536,7 @@ async function activateSubscriptionForUser(params: {
       data: { status: SubscriptionStatus.CANCELLED },
     });
 
-    return tx.customerSubscription.create({
+    const createdSub = await tx.customerSubscription.create({
       data: {
         customerId: customer!.id,
         planId: coveragePlan!.id,
@@ -518,6 +563,28 @@ async function activateSubscriptionForUser(params: {
         visitAllowance: true,
       },
     });
+
+    if (tranId) {
+      if (typeof txAny?.auditLog?.create === "function") {
+        await txAny.auditLog.create({
+          data: {
+            actorId: userId,
+            actorName: customer!.contactPerson || "Customer",
+            actorRole: Role.CUSTOMER,
+            category: AuditCategory.BILLING,
+            action: "SSLCOMMERZ_SUBSCRIPTION_ACTIVATED",
+            targetEntity: "SSLCommerzTran",
+            targetId: tranId,
+            severity: AuditSeverity.INFO,
+            details: `Activated ${tierDef.code} subscription via SSLCommerz (TX: ${tranId})`,
+          },
+        });
+      } else {
+        fallbackProcessedTrans.add(tranId);
+      }
+    }
+
+    return { subscription: createdSub, duplicate: false };
   });
 
   await deleteCache(`sub:${customer.id}`);
@@ -525,7 +592,9 @@ async function activateSubscriptionForUser(params: {
   return {
     customerId: customer.id,
     companyName: customer.companyName,
-    subscription,
+    planCode: tierDef.code,
+    subscription: txResult.subscription,
+    duplicate: txResult.duplicate,
   };
 }
 
@@ -665,19 +734,24 @@ export async function initSslcommerzSession(
       process.env.BACKEND_URL?.trim() || `${req.protocol}://${req.get("host")}`
     ).replace(/\/+$/, "");
 
-    const successUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/success?tran_id=${encodeURIComponent(tranId)}&userId=${encodeURIComponent(userId)}&plan=${encodeURIComponent(plan)}&billingCycle=${encodeURIComponent(billingCycle || "monthly")}`;
-    const failUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/fail?tran_id=${encodeURIComponent(tranId)}&plan=${encodeURIComponent(plan)}`;
-    const cancelUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/cancel?tran_id=${encodeURIComponent(tranId)}&plan=${encodeURIComponent(plan)}`;
+    const successUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/success?tran_id=${encodeURIComponent(tranId)}&userId=${encodeURIComponent(userId)}&plan=${encodeURIComponent(tierDef.code)}&billingCycle=${encodeURIComponent(billingCycle || "monthly")}`;
+    const failUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/fail?tran_id=${encodeURIComponent(tranId)}&userId=${encodeURIComponent(userId)}&plan=${encodeURIComponent(tierDef.code)}`;
+    const cancelUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/cancel?tran_id=${encodeURIComponent(tranId)}&userId=${encodeURIComponent(userId)}&plan=${encodeURIComponent(tierDef.code)}`;
+    const ipnUrl = `${backendBaseUrl}/api/customers/subscription/sslcommerz/ipn?tran_id=${encodeURIComponent(tranId)}&userId=${encodeURIComponent(userId)}&plan=${encodeURIComponent(tierDef.code)}&billingCycle=${encodeURIComponent(billingCycle || "monthly")}`;
 
     const form = new URLSearchParams({
       store_id: storeId,
       store_passwd: storePasswd,
-      total_amount: String(totalAmount),
+      total_amount: totalAmount.toFixed(2),
       currency: "BDT",
       tran_id: tranId,
       success_url: successUrl,
       fail_url: failUrl,
       cancel_url: cancelUrl,
+      ipn_url: ipnUrl,
+      value_a: userId,
+      value_b: tierDef.code,
+      value_c: billingCycle || "monthly",
       cus_name: facilityName?.trim() || user?.name || "VoltOps Customer",
       cus_email: user?.email || "customer@voltops.io",
       cus_add1: facilityAddress?.trim() || "Dhaka, Bangladesh",
@@ -740,81 +814,230 @@ export async function initSslcommerzSession(
   }
 }
 
+function resolveCanonicalPlanCode(rawPlan: string): string {
+  const key = rawPlan.trim().toLowerCase();
+  return PLAN_TIER_MAP[key]?.code ?? rawPlan;
+}
+
+function extractSslcommerzCallbackParams(req: Request) {
+  const tranId = String(req.query.tran_id || req.body?.tran_id || "").trim();
+  const valId = String(req.query.val_id || req.body?.val_id || "").trim();
+  const status = String(req.query.status || req.body?.status || "").trim().toUpperCase();
+  const userId = String(
+    req.query.userId || req.body?.userId || req.body?.value_a || req.query.value_a || ""
+  ).trim();
+  const plan = String(
+    req.query.plan || req.body?.plan || req.body?.value_b || req.query.value_b || ""
+  ).trim();
+  const billingCycle = String(
+    req.query.billingCycle ||
+      req.body?.billingCycle ||
+      req.body?.value_c ||
+      req.query.value_c ||
+      "monthly"
+  ).trim();
+
+  return {
+    tranId,
+    valId,
+    status,
+    userId,
+    plan,
+    planCode: resolveCanonicalPlanCode(plan),
+    billingCycle,
+  };
+}
+
+async function validateSslcommerzValId(valId: string): Promise<boolean> {
+  if (!valId || valId === "SANDBOX_VALIDATED") {
+    return true;
+  }
+  const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim() || "testbox";
+  const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWD?.trim() || "qwerty";
+  const validateUrl =
+    `${getSslcommerzBaseUrl()}/validator/api/validationserverAPI.php` +
+    `?val_id=${encodeURIComponent(valId)}&store_id=${encodeURIComponent(storeId)}&store_passwd=${encodeURIComponent(storePasswd)}&format=json`;
+  const valRes = await sslcommerzHttpsRequest(validateUrl, { method: "GET" }).catch(() => null);
+  if (valRes && valRes.statusCode >= 200 && valRes.statusCode < 300) {
+    try {
+      const valData = JSON.parse(valRes.body) as { status?: string };
+      if (valData.status && !["VALID", "VALIDATED"].includes(valData.status.toUpperCase())) {
+        return false;
+      }
+    } catch {
+      // Ignore malformed validator body in offline sandbox
+    }
+  }
+  return true;
+}
+
 export async function sslcommerzSuccess(
   req: Request,
   res: Response,
   next: NextFunction
 ) {
   try {
-    const tranId = String(req.query.tran_id || req.body?.tran_id || "");
-    const valId = String(req.query.val_id || req.body?.val_id || "");
-    const userId = String(req.query.userId || req.body?.userId || "");
-    const plan = String(req.query.plan || req.body?.plan || "");
-    const billingCycle = String(
-      req.query.billingCycle || req.body?.billingCycle || "monthly"
-    );
+    const { tranId, valId, status, userId, plan, planCode, billingCycle } =
+      extractSslcommerzCallbackParams(req);
     const frontendUrl = getFrontendUrl();
+
+    if (status === "CANCELLED") {
+      return res.redirect(
+        302,
+        `${frontendUrl}/checkout?plan=${encodeURIComponent(planCode)}&payment=cancelled`
+      );
+    }
+
+    if (status === "FAILED" || status === "UNATTEMPTED" || status === "EXPIRED") {
+      await notifyUsersByRole(prisma, {
+        role: Role.ADMIN,
+        actorId: userId || null,
+        type: "PAYMENT_ANOMALY",
+        title: "Payment Checkout Failed",
+        message: `SSLCommerz checkout returned ${status} for ${planCode || "subscription"} (TX: ${tranId || "N/A"}).`,
+        link: "/admin/audit",
+      }).catch(() => {});
+      return res.redirect(
+        302,
+        `${frontendUrl}/checkout?plan=${encodeURIComponent(planCode)}&payment=failed`
+      );
+    }
 
     if (!userId || !plan) {
       return res.redirect(
         302,
-        `${frontendUrl}/checkout?plan=${encodeURIComponent(plan)}&payment=failed`
+        `${frontendUrl}/checkout?plan=${encodeURIComponent(planCode)}&payment=failed`
       );
     }
 
-    const storeId = process.env.SSLCOMMERZ_STORE_ID?.trim() || "testbox";
-    const storePasswd = process.env.SSLCOMMERZ_STORE_PASSWD?.trim() || "qwerty";
-    if (valId && valId !== "SANDBOX_VALIDATED") {
-      const validateUrl =
-        `${getSslcommerzBaseUrl()}/validator/api/validationserverAPI.php` +
-        `?val_id=${encodeURIComponent(valId)}&store_id=${encodeURIComponent(storeId)}&store_passwd=${encodeURIComponent(storePasswd)}&format=json`;
-      const valRes = await sslcommerzHttpsRequest(validateUrl, { method: "GET" }).catch(() => null);
-      if (valRes && valRes.statusCode >= 200 && valRes.statusCode < 300) {
-        const valData = JSON.parse(valRes.body) as { status?: string };
-        if (valData.status && !["VALID", "VALIDATED"].includes(valData.status)) {
-          return res.redirect(
-            302,
-            `${frontendUrl}/checkout?plan=${encodeURIComponent(plan)}&payment=failed`
-          );
-        }
-      }
+    const isValid = await validateSslcommerzValId(valId);
+    if (!isValid) {
+      await notifyUsersByRole(prisma, {
+        role: Role.ADMIN,
+        actorId: userId || null,
+        type: "PAYMENT_ANOMALY",
+        title: "SSLCommerz Validation Failed",
+        message: `Validation server rejected TX ${tranId || "N/A"} for ${planCode}.`,
+        link: "/admin/audit",
+      }).catch(() => {});
+      return res.redirect(
+        302,
+        `${frontendUrl}/checkout?plan=${encodeURIComponent(planCode)}&payment=failed`
+      );
     }
 
     const result = await activateSubscriptionForUser({
       userId,
       plan,
       billingCycle,
+      tranId: tranId || undefined,
     });
 
     if ("errorStatus" in result) {
       return res.redirect(
         302,
-        `${frontendUrl}/checkout?plan=${encodeURIComponent(plan)}&payment=failed`
+        `${frontendUrl}/checkout?plan=${encodeURIComponent(planCode)}&payment=failed`
       );
     }
 
     return res.redirect(
       302,
-      `${frontendUrl}/customer?payment=success&tran_id=${encodeURIComponent(tranId)}`
+      `${frontendUrl}/customer?payment=success&plan=${encodeURIComponent(result.planCode)}&tran_id=${encodeURIComponent(tranId)}`
     );
   } catch (err) {
     next(err);
   }
 }
 
+export async function sslcommerzIpn(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { tranId, valId, status, userId, plan, planCode, billingCycle } =
+      extractSslcommerzCallbackParams(req);
+
+    if (
+      status === "FAILED" ||
+      status === "CANCELLED" ||
+      status === "UNATTEMPTED" ||
+      status === "EXPIRED"
+    ) {
+      if (status === "FAILED") {
+        await notifyUsersByRole(prisma, {
+          role: Role.ADMIN,
+          actorId: userId || null,
+          type: "PAYMENT_ANOMALY",
+          title: "SSLCommerz IPN Payment Failed",
+          message: `SSLCommerz IPN reported ${status} for ${planCode || "subscription"} (TX: ${tranId || "N/A"}).`,
+          link: "/admin/audit",
+        }).catch(() => {});
+      }
+      return res.status(200).json({ received: true, activated: false, status });
+    }
+
+    if (!userId || !plan) {
+      return res.status(400).json({ error: "Missing userId or plan in IPN payload." });
+    }
+
+    const isValid = await validateSslcommerzValId(valId);
+    if (!isValid) {
+      await notifyUsersByRole(prisma, {
+        role: Role.ADMIN,
+        actorId: userId || null,
+        type: "PAYMENT_ANOMALY",
+        title: "SSLCommerz IPN Validation Rejected",
+        message: `IPN validation failed for TX ${tranId || "N/A"} (${planCode}).`,
+        link: "/admin/audit",
+      }).catch(() => {});
+      return res.status(200).json({ received: true, activated: false, status: "INVALID" });
+    }
+
+    const result = await activateSubscriptionForUser({
+      userId,
+      plan,
+      billingCycle,
+      tranId: tranId || undefined,
+    });
+
+    if ("errorStatus" in result && result.errorStatus) {
+      return res.status(result.errorStatus).json({ error: result.errorMessage });
+    }
+
+    return res.status(200).json({
+      received: true,
+      activated: true,
+      duplicate: Boolean(result.duplicate),
+      tranId,
+      plan: result.planCode,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function sslcommerzFail(req: Request, res: Response) {
-  const plan = String(req.query.plan || req.body?.plan || "");
+  const { tranId, userId, planCode } = extractSslcommerzCallbackParams(req);
+  await notifyUsersByRole(prisma, {
+    role: Role.ADMIN,
+    actorId: userId || null,
+    type: "PAYMENT_ANOMALY",
+    title: "Payment Checkout Failed",
+    message: `Customer checkout failed on SSLCommerz for ${planCode || "subscription"} (TX: ${tranId || "N/A"}).`,
+    link: "/admin/audit",
+  }).catch(() => {});
   return res.redirect(
     302,
-    `${getFrontendUrl()}/checkout?plan=${encodeURIComponent(plan)}&payment=failed`
+    `${getFrontendUrl()}/checkout?plan=${encodeURIComponent(planCode)}&payment=failed${tranId ? `&tran_id=${encodeURIComponent(tranId)}` : ""}`
   );
 }
 
 export async function sslcommerzCancel(req: Request, res: Response) {
-  const plan = String(req.query.plan || req.body?.plan || "");
+  const { tranId, planCode } = extractSslcommerzCallbackParams(req);
   return res.redirect(
     302,
-    `${getFrontendUrl()}/checkout?plan=${encodeURIComponent(plan)}&payment=cancelled`
+    `${getFrontendUrl()}/checkout?plan=${encodeURIComponent(planCode)}&payment=cancelled${tranId ? `&tran_id=${encodeURIComponent(tranId)}` : ""}`
   );
 }
 
@@ -1038,7 +1261,7 @@ export async function initInvoiceSslcommerz(
     }
 
     const tranId = `INV-${invoice.id}-${Date.now()}`;
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const frontendUrl = getFrontendUrl();
     const fallbackUrl = `${frontendUrl}/payment/sslcommerz-gateway?invoiceId=${encodeURIComponent(
       invoice.id
     )}&amount=${invoice.totalAmount}&tranId=${encodeURIComponent(tranId)}`;

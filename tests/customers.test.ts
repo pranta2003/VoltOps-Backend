@@ -281,7 +281,7 @@ describe("Track A — Customer Assets API", () => {
 
     expect(res.status).toBe(302);
     expect(res.headers.location).toBe(
-      "https://voltops.vercel.app/customer?payment=success&tran_id=VOLT-12345-st-1"
+      "https://voltops.vercel.app/customer?payment=success&plan=PLAN_B&tran_id=VOLT-12345-st-1"
     );
     expect(mockPrisma.customerSubscription.create).toHaveBeenCalled();
   });

@@ -11,6 +11,7 @@ import {
   sslcommerzSuccess,
   sslcommerzFail,
   sslcommerzCancel,
+  sslcommerzIpn,
   getCustomerInvoices,
   payCustomerInvoice,
   initInvoiceSslcommerz,
@@ -55,6 +56,9 @@ router.get("/subscription/sslcommerz/fail", sslcommerzFail);
 
 router.post("/subscription/sslcommerz/cancel", sslcommerzCancel);
 router.get("/subscription/sslcommerz/cancel", sslcommerzCancel);
+
+router.post("/subscription/sslcommerz/ipn", sslcommerzIpn);
+router.get("/subscription/sslcommerz/ipn", sslcommerzIpn);
 
 router.get(
   "/invoices",
