@@ -3,7 +3,7 @@ services:
     name: voltops-backend
     runtime: node
     plan: free
-    buildCommand: npm ci --include=dev && npx prisma generate && npm run build
+    buildCommand: npm ci --include=dev && npm run deploy:build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:

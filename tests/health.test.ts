@@ -38,28 +38,24 @@ describe("Stage 4 — Health Check & OpenAPI Docs", () => {
     expect(res.body.openApiJson).toBe("/api/docs.json");
   });
 
-  it("GET /api/health returns 200 with database: connected when $queryRaw succeeds", async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{ "?column?": 1 }]);
+  it("GET /api/health returns 200 immediately without querying the database", async () => {
+    mockPrisma.$queryRaw.mockRejectedValueOnce(new Error("Connection refused"));
 
     const res = await request(app).get("/api/health");
 
     expect(res.status).toBe(200);
     expect(res.body.status).toBe("ok");
-    expect(res.body.database).toBe("connected");
-    expect(typeof res.body.uptimeSeconds).toBe("number");
-    expect(res.body.environment).toBeDefined();
-    expect(res.body.timestamp).toBeDefined();
+    expect(typeof res.body.uptime).toBe("number");
+    expect(typeof res.body.timestamp).toBe("string");
+    expect(Number.isNaN(Date.parse(res.body.timestamp))).toBe(false);
+    expect(mockPrisma.$queryRaw).not.toHaveBeenCalled();
   });
 
-  it("GET /api/health returns 503 with database: disconnected when $queryRaw throws", async () => {
-    mockPrisma.$queryRaw.mockRejectedValueOnce(new Error("Connection refused"));
-
-    const res = await request(app).get("/api/health");
-
-    expect(res.status).toBe(503);
-    expect(res.body.status).toBe("degraded");
-    expect(res.body.database).toBe("disconnected");
-    expect(typeof res.body.uptimeSeconds).toBe("number");
+  it("GET /api/health is exempted from API rate limiting", async () => {
+    for (let i = 0; i < 35; i++) {
+      const res = await request(app).get("/api/health");
+      expect(res.status).toBe(200);
+    }
   });
 
   it("GET /api/docs.json returns 200 with OpenAPI 3.0.3 spec and documented paths", async () => {

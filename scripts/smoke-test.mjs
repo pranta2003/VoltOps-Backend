@@ -30,11 +30,13 @@ async function run() {
     assert(body.status === "running", `Expected status "running", got ${body.status}`);
   });
 
-  await check("GET /api/health returns 200 with database connected", async () => {
+  await check("GET /api/health returns 200 with status ok", async () => {
     const res = await fetch(`${BASE_URL}/api/health`);
     assert(res.status === 200, `Expected 200, got ${res.status}`);
     const body = await res.json();
-    assert(body.database === "connected", `Expected database "connected", got ${body.database}`);
+    assert(body.status === "ok", `Expected status "ok", got ${body.status}`);
+    assert(typeof body.uptime === "number", "Expected numeric uptime");
+    assert(typeof body.timestamp === "string", "Expected timestamp string");
   });
 
   await check("GET /api/docs.json returns 200 with openapi 3.0.3", async () => {
