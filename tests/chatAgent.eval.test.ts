@@ -1,13 +1,38 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import request from "supertest";
 import { clearChatCache, runChatAgent } from "../src/services/ai/cacheRouter";
 import { canInvokeTool } from "../src/services/ai/rbac";
 import { executeTool } from "../src/services/ai/tools";
 import { prisma } from "../src/lib/prisma";
+import { createApp } from "../src/app";
+
+const AI_ENV_KEYS = [
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GEMINI_MODEL",
+  "FALLBACK_AI_BASE_URL",
+  "FALLBACK_AI_API_KEY",
+  "FALLBACK_AI_MODEL",
+] as const;
 
 describe("VoltOps AI Support Agent Evals", () => {
+  const savedEnv: Record<string, string | undefined> = {};
+
   beforeEach(() => {
     clearChatCache();
     vi.restoreAllMocks();
+    process.env.JWT_SECRET = process.env.JWT_SECRET || "test-secret-key-for-vitest";
+    for (const key of AI_ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    for (const key of AI_ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
   });
 
   it("RAG accuracy eval: returns accurate Plan B/C pricing and 40m/20m physical arrival SLA", async () => {
@@ -152,6 +177,8 @@ describe("VoltOps AI Support Agent Evals", () => {
       });
 
       expect(res.route).toBe("gemini_agent");
+      expect(res.provider).toBe("gemini");
+      expect(typeof res.timestamp).toBe("string");
       expect(res.reply).toContain("Plan A-D");
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(String(fetchMock.mock.calls[0][0])).toContain("gemini-2.5-flash");
@@ -160,5 +187,153 @@ describe("VoltOps AI Support Agent Evals", () => {
       if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
       else process.env.GEMINI_API_KEY = prevKey;
     }
+  });
+
+  it("Multi-turn HTTP /api/chat supports lang, GOOGLE_API_KEY, GEMINI_MODEL, and caps history to 10 turns", async () => {
+    process.env.GOOGLE_API_KEY = "test-google-key";
+    process.env.GEMINI_MODEL = "gemini-2.5-flash-lite";
+    process.env.FALLBACK_AI_BASE_URL = "https://fallback.example.com/v1";
+    process.env.FALLBACK_AI_API_KEY = "backup-key";
+    process.env.FALLBACK_AI_MODEL = "backup-model";
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: "Plan C costs ৳4,000/month because it guarantees a 20-minute rapid physical arrival SLA.",
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const history = Array.from({ length: 12 }, (_, idx) => ({
+      role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      content: `Turn ${idx + 1}: Plan C SLA details`,
+    }));
+
+    const app = createApp();
+    const res = await request(app).post("/api/chat").send({
+      message: "why",
+      lang: "bn",
+      history,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.provider).toBe("gemini");
+    expect(res.body.language).toBe("bn");
+    expect(typeof res.body.timestamp).toBe("string");
+    expect(res.body.reply).toContain("Plan C");
+
+    // Only Gemini should be called (backup NOT triggered when Gemini succeeds)
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("gemini-2.5-flash-lite");
+
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    // 10 history turns + 1 current user turn = 11 contents entries
+    expect(sentBody.contents).toHaveLength(11);
+    expect(sentBody.contents[0].parts[0].text).toContain("Turn 3:");
+  });
+
+  it("Backup OpenAI-compatible provider triggers only when Gemini fails and returns provider: fallback", async () => {
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+    process.env.FALLBACK_AI_BASE_URL = "https://puku.example.com/v1";
+    process.env.FALLBACK_AI_API_KEY = "test-backup-secret";
+    process.env.FALLBACK_AI_MODEL = "gpt-4o-mini";
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Quota exceeded" },
+          }),
+          { status: 429, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    "In my previous answer, I mentioned Plan B has a 40-minute arrival SLA while Plan C cuts that to 20 minutes.",
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const res = await runChatAgent({
+      message: "why",
+      language: "en",
+      history: [
+        { role: "user", content: "Compare Plan B and Plan C" },
+        { role: "assistant", content: "Plan C is ৳4,000/month with a 20m arrival SLA." },
+      ],
+      role: "GUEST",
+    });
+
+    expect(res.provider).toBe("fallback");
+    expect(res.route).toBe("fallback_agent");
+    expect(typeof res.timestamp).toBe("string");
+    expect(res.reply).toContain("40-minute");
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1][0])).toBe("https://puku.example.com/v1/chat/completions");
+    const fallbackBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(fallbackBody.model).toBe("gpt-4o-mini");
+    expect(fallbackBody.messages).toHaveLength(4); // system + 2 history + current user
+
+    // Verify structured provider error log without leaking API keys
+    expect(errorSpy).toHaveBeenCalled();
+    const logged = String(errorSpy.mock.calls[0][0]);
+    expect(logged).toContain("RESOURCE_EXHAUSTED");
+    expect(logged).toContain('"httpStatus":429');
+    expect(logged).not.toContain("test-gemini-key");
+    expect(logged).not.toContain("test-backup-secret");
+  });
+
+  it("Graceful local fallback explains preceding assistant turn on vague follow-up when all remote providers fail", async () => {
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+    process.env.FALLBACK_AI_BASE_URL = "https://puku.example.com/v1";
+    process.env.FALLBACK_AI_API_KEY = "test-backup-secret";
+    process.env.FALLBACK_AI_MODEL = "gpt-4o-mini";
+
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("upstream unavailable", { status: 503 }))
+      .mockResolvedValueOnce(new Response("backup unavailable", { status: 502 }));
+
+    const res = await runChatAgent({
+      message: "what ?",
+      language: "en",
+      history: [
+        { role: "user", content: "What happens if extra parts are needed?" },
+        {
+          role: "assistant",
+          content: "Technicians record extra parts on the work order for invoice billing via bKash or SSLCommerz.",
+        },
+      ],
+      role: "GUEST",
+    });
+
+    expect(res.provider).toBe("local");
+    expect(res.route).toBe("rag_tools");
+    expect(typeof res.timestamp).toBe("string");
+    expect(res.reply).not.toContain("Could you share a bit more detail?");
+    expect(res.reply.toLowerCase()).toMatch(/bkash|sslcommerz|extra-parts|previous message/);
   });
 });
