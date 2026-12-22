@@ -1,6 +1,6 @@
 import { buildSystemPrompt, SupportedLanguage } from "./systemPrompt";
 import { retrieveRagChunks } from "./ragStore";
-import { AgentRole, getAllowedToolsForRole, ToolName } from "./rbac";
+import { AgentRole, canInvokeTool, getAllowedToolsForRole, ToolName } from "./rbac";
 import { executeTool, ToolResult } from "./tools";
 import { checkInputGuardrail, sanitizeOutput } from "./guardrails";
 import { ChatRouteType, createTraceId, recordChatTrace } from "./observability";
@@ -10,9 +10,12 @@ export interface ChatHistoryItem {
   content: string;
 }
 
+export type ChatProviderType = "gemini" | "fallback" | "local";
+
 export interface ChatAgentRequest {
   message: string;
   language?: SupportedLanguage;
+  lang?: SupportedLanguage;
   history?: ChatHistoryItem[];
   userId?: string;
   role: AgentRole;
@@ -22,9 +25,11 @@ export interface ChatAgentResponse {
   reply: string;
   language: SupportedLanguage;
   route: ChatRouteType;
+  provider: ChatProviderType;
   toolsUsed: ToolName[];
   traceId: string;
   cached: boolean;
+  timestamp: string;
 }
 
 interface CacheEntry {
@@ -33,6 +38,9 @@ interface CacheEntry {
 }
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_HISTORY_TURNS = 10;
+const DEFAULT_GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"] as const;
+const AI_TIMEOUT_MS = 12_000;
 const faqCache = new Map<string, CacheEntry>();
 
 export function clearChatCache() {
@@ -43,24 +51,66 @@ function getCacheKey(message: string, language: SupportedLanguage): string {
   return `${language}:${message.trim().toLowerCase()}`;
 }
 
-function selectRelevantTools(message: string, role: AgentRole): Array<{ tool: ToolName; args?: Record<string, unknown> }> {
+function normalizeHistory(history?: ChatHistoryItem[]): ChatHistoryItem[] {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  return history
+    .filter(
+      (item) =>
+        item &&
+        (item.role === "user" || item.role === "assistant") &&
+        typeof item.content === "string" &&
+        item.content.trim().length > 0
+    )
+    .slice(-MAX_HISTORY_TURNS)
+    .map((item) => ({
+      role: item.role,
+      content: item.content.trim(),
+    }));
+}
+
+function getGeminiApiKey(): string {
+  return process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || "";
+}
+
+function getGeminiModels(): string[] {
+  const configured = process.env.GEMINI_MODEL?.trim();
+  if (!configured) return [...DEFAULT_GEMINI_MODELS];
+  return [configured, ...DEFAULT_GEMINI_MODELS.filter((m) => m !== configured)];
+}
+
+function selectRelevantTools(
+  message: string,
+  role: AgentRole
+): Array<{ tool: ToolName; args?: Record<string, unknown> }> {
   const allowed = getAllowedToolsForRole(role);
   if (allowed.length === 0) return [];
 
   const lower = message.toLowerCase();
   const selected: Array<{ tool: ToolName; args?: Record<string, unknown> }> = [];
 
-  if (allowed.includes("getMySubscription") && /\b(sub|subscription|plan|visit|visits|remaining|active)\b/i.test(lower)) {
+  if (
+    allowed.includes("getMySubscription") &&
+    /\b(sub|subscription|plan|visit|visits|remaining|active)\b/i.test(lower)
+  ) {
     selected.push({ tool: "getMySubscription" });
   }
-  if (allowed.includes("getMyRecentRequests") && /\b(request|requests|ticket|tickets|recent|status)\b/i.test(lower)) {
+  if (
+    allowed.includes("getMyRecentRequests") &&
+    /\b(request|requests|ticket|tickets|recent|status)\b/i.test(lower)
+  ) {
     selected.push({ tool: "getMyRecentRequests" });
   }
-  if (allowed.includes("getWorkOrderStatus") && /\b(work\s*order|wo-\d+|technician|assigned|order)\b/i.test(lower)) {
+  if (
+    allowed.includes("getWorkOrderStatus") &&
+    /\b(work\s*order|wo-\d+|technician|assigned|order)\b/i.test(lower)
+  ) {
     const match = message.match(/\b(WO-\d+)\b/i);
     selected.push({ tool: "getWorkOrderStatus", args: match ? { code: match[1] } : {} });
   }
-  if (allowed.includes("getDispatcherQueueSummary") && /\b(queue|open|unassigned|summary|dispatcher|backlog)\b/i.test(lower)) {
+  if (
+    allowed.includes("getDispatcherQueueSummary") &&
+    /\b(queue|open|unassigned|summary|dispatcher|backlog)\b/i.test(lower)
+  ) {
     selected.push({ tool: "getDispatcherQueueSummary" });
   }
 
@@ -77,8 +127,63 @@ function formatToolResultsForReply(results: ToolResult[], language: SupportedLan
     : `\n\nLive Account Data:\n${lines.join("\n")}`;
 }
 
-const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"] as const;
-const GEMINI_TIMEOUT_MS = 4500;
+async function loadAuthenticatedAccountContext(
+  role: AgentRole,
+  userId: string | undefined,
+  existingResults: ToolResult[]
+): Promise<string | undefined> {
+  if (role === "GUEST" || !userId) return undefined;
+
+  const summaryParts: string[] = [];
+
+  const getCachedOrRun = async (tool: ToolName): Promise<ToolResult | undefined> => {
+    const existing = existingResults.find((r) => r.tool === tool);
+    if (existing) return existing;
+    if (!canInvokeTool(role, tool)) return undefined;
+    try {
+      return await executeTool(tool, { userId, role });
+    } catch {
+      return undefined;
+    }
+  };
+
+  const [subRes, woRes] = await Promise.race([
+    Promise.all([getCachedOrRun("getMySubscription"), getCachedOrRun("getWorkOrderStatus")]),
+    new Promise<[undefined, undefined]>((resolve) =>
+      setTimeout(() => resolve([undefined, undefined]), 800)
+    ),
+  ]);
+  if (subRes?.ok && subRes.data && typeof subRes.data === "object") {
+    const d = subRes.data as {
+      active?: boolean;
+      planCode?: string;
+      arrivalSlaMinutes?: number | null;
+      remainingVisits?: number | null;
+    };
+    if (d.active && d.planCode) {
+      const sla = d.arrivalSlaMinutes ? `${d.arrivalSlaMinutes}m SLA` : "no arrival SLA";
+      const visits =
+        typeof d.remainingVisits === "number" ? `, ${d.remainingVisits} visits remaining` : "";
+      summaryParts.push(`Active plan: ${d.planCode} (${sla}${visits})`);
+    }
+  }
+
+  if (woRes?.ok && Array.isArray(woRes.data) && woRes.data.length > 0) {
+    const latest = woRes.data[0] as {
+      orderNumber?: string;
+      status?: string;
+      category?: string;
+      priority?: string;
+    };
+    if (latest?.orderNumber) {
+      summaryParts.push(
+        `Latest work order: ${latest.orderNumber} (${latest.status ?? "UNKNOWN"}, ${latest.category ?? "General"})`
+      );
+    }
+  }
+
+  return summaryParts.length > 0 ? summaryParts.join("; ") : undefined;
+}
 
 function stripMarkdown(text: string): string {
   return text
@@ -91,9 +196,67 @@ function stripMarkdown(text: string): string {
     .trim();
 }
 
-interface GeminiCallResult {
+function parseProviderError(
+  rawBody: string,
+  httpStatus: number
+): { errorCode: string; detail: string } {
+  const fallbackDetail = rawBody ? rawBody.slice(0, 240) : `HTTP ${httpStatus}`;
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      error?: {
+        code?: string | number;
+        status?: string;
+        type?: string;
+        message?: string;
+      };
+    };
+    if (parsed?.error) {
+      const code = String(parsed.error.status || parsed.error.code || parsed.error.type || httpStatus);
+      const msg = parsed.error.message || fallbackDetail;
+      return { errorCode: code, detail: msg };
+    }
+  } catch {
+    // non-JSON error body
+  }
+  return { errorCode: `HTTP_${httpStatus}`, detail: fallbackDetail };
+}
+
+function logProviderError(
+  provider: "gemini" | "fallback",
+  model: string,
+  httpStatus: number | null,
+  errorCode: string,
+  detail: string
+): void {
+  console.error(
+    JSON.stringify({
+      event: "ai_provider_error",
+      provider,
+      model,
+      httpStatus,
+      errorCode,
+      detail: sanitizeOutput(detail, 300),
+      timestamp: new Date().toISOString(),
+    })
+  );
+}
+
+interface RemoteAiCallResult {
   text: string | null;
   fallbackReason?: string;
+}
+
+function buildUserPromptPayload(
+  userMessage: string,
+  ragContext: string,
+  toolContext: string
+): string {
+  return [
+    "GROUNDED KNOWLEDGE CONTEXT:",
+    ragContext || "None",
+    toolContext ? `\nAUTHORIZED LIVE TOOL OUTPUT:\n${toolContext}` : "",
+    `\nUSER QUESTION:\n${userMessage}`,
+  ].join("\n");
 }
 
 async function callGemini(
@@ -102,45 +265,48 @@ async function callGemini(
   ragContext: string,
   toolContext: string,
   history: ChatHistoryItem[] = []
-): Promise<GeminiCallResult> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+): Promise<RemoteAiCallResult> {
+  const apiKey = getGeminiApiKey();
   if (!apiKey) {
-    return { text: null, fallbackReason: "GEMINI_API_KEY not configured" };
+    return { text: null, fallbackReason: "GEMINI_API_KEY/GOOGLE_API_KEY not configured" };
+  }
+
+  const normalizedHistory = history.slice(-MAX_HISTORY_TURNS);
+  const historyContents = normalizedHistory.map((h) => ({
+    role: h.role === "assistant" ? "model" : "user",
+    parts: [{ text: h.content }],
+  }));
+
+  // Gemini generateContent expects the conversation array to begin with a "user" turn.
+  if (historyContents.length > 0 && historyContents[0].role === "model") {
+    historyContents.unshift({
+      role: "user",
+      parts: [{ text: "Start of conversation." }],
+    });
   }
 
   const contents = [
-    ...history.slice(-6).map((h) => ({
-      role: h.role === "assistant" ? "model" : "user",
-      parts: [{ text: h.content }],
-    })),
+    ...historyContents,
     {
       role: "user",
-      parts: [
-        {
-          text: [
-            "GROUNDED KNOWLEDGE CONTEXT:",
-            ragContext || "None",
-            toolContext ? `\nAUTHORIZED LIVE TOOL OUTPUT:\n${toolContext}` : "",
-            `\nUSER QUESTION:\n${userMessage}`,
-          ].join("\n"),
-        },
-      ],
+      parts: [{ text: buildUserPromptPayload(userMessage, ragContext, toolContext) }],
     },
   ];
 
+  const models = getGeminiModels();
   let lastReason = "Unknown Gemini error";
 
-  for (const model of GEMINI_MODELS) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  for (const model of models) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+    const timeoutId = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
 
     try {
       const generationConfig: Record<string, unknown> = {
         temperature: 0.4,
-        maxOutputTokens: 220,
+        maxOutputTokens: 512,
       };
-      if (model === "gemini-2.5-flash") {
+      if (model.startsWith("gemini-2.5")) {
         generationConfig.thinkingConfig = { thinkingBudget: 0 };
       }
 
@@ -157,7 +323,9 @@ async function callGemini(
 
       if (!response.ok) {
         const errBody = await response.text().catch(() => "");
-        lastReason = `${model} HTTP ${response.status}${errBody ? `: ${errBody.slice(0, 200)}` : ""}`;
+        const { errorCode, detail } = parseProviderError(errBody, response.status);
+        logProviderError("gemini", model, response.status, errorCode, detail);
+        lastReason = `${model} HTTP ${response.status} (${errorCode}): ${sanitizeOutput(detail, 180)}`;
         if (response.status === 404) {
           continue;
         }
@@ -172,12 +340,18 @@ async function callGemini(
         return { text };
       }
       lastReason = `${model} returned empty candidate text`;
+      logProviderError("gemini", model, response.status, "EMPTY_RESPONSE", lastReason);
       return { text: null, fallbackReason: lastReason };
     } catch (err) {
       const isAbort = err instanceof Error && err.name === "AbortError";
-      lastReason = isAbort
-        ? `${model} timed out after ${GEMINI_TIMEOUT_MS}ms`
-        : `${model} network/error: ${err instanceof Error ? err.message : String(err)}`;
+      const errorCode = isAbort ? "TIMEOUT" : "NETWORK_ERROR";
+      const detail = isAbort
+        ? `Timed out after ${AI_TIMEOUT_MS}ms`
+        : err instanceof Error
+          ? err.message
+          : String(err);
+      logProviderError("gemini", model, null, errorCode, detail);
+      lastReason = `${model} ${errorCode}: ${detail}`;
       return { text: null, fallbackReason: lastReason };
     } finally {
       clearTimeout(timeoutId);
@@ -187,24 +361,146 @@ async function callGemini(
   return { text: null, fallbackReason: lastReason };
 }
 
+async function callFallbackProvider(
+  systemPrompt: string,
+  userMessage: string,
+  ragContext: string,
+  toolContext: string,
+  history: ChatHistoryItem[] = []
+): Promise<RemoteAiCallResult> {
+  const baseUrl = process.env.FALLBACK_AI_BASE_URL?.trim();
+  const apiKey = process.env.FALLBACK_AI_API_KEY?.trim();
+  const model = process.env.FALLBACK_AI_MODEL?.trim();
+
+  if (!baseUrl || !apiKey || !model) {
+    return { text: null };
+  }
+
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const endpoint = normalizedBase.endsWith("/chat/completions")
+    ? normalizedBase
+    : `${normalizedBase}/chat/completions`;
+
+  const messages = [
+    { role: "system", content: systemPrompt },
+    ...history.slice(-MAX_HISTORY_TURNS).map((h) => ({
+      role: h.role,
+      content: h.content,
+    })),
+    { role: "user", content: buildUserPromptPayload(userMessage, ragContext, toolContext) },
+  ];
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0.4,
+        max_tokens: 512,
+      }),
+    });
+
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => "");
+      const { errorCode, detail } = parseProviderError(errBody, response.status);
+      logProviderError("fallback", model, response.status, errorCode, detail);
+      return {
+        text: null,
+        fallbackReason: `fallback ${model} HTTP ${response.status} (${errorCode})`,
+      };
+    }
+
+    const json = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = json.choices?.[0]?.message?.content?.trim();
+    if (text) {
+      return { text };
+    }
+
+    logProviderError("fallback", model, response.status, "EMPTY_RESPONSE", "Empty choices content");
+    return { text: null, fallbackReason: `fallback ${model} returned empty content` };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    const errorCode = isAbort ? "TIMEOUT" : "NETWORK_ERROR";
+    const detail = isAbort
+      ? `Timed out after ${AI_TIMEOUT_MS}ms`
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    logProviderError("fallback", model, null, errorCode, detail);
+    return { text: null, fallbackReason: `fallback ${model} ${errorCode}: ${detail}` };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 function isConversationalOrMeta(message: string): boolean {
   const trimmed = message.trim().toLowerCase();
   if (!trimmed || trimmed === "?" || trimmed.length <= 3) return true;
+  if (/^(what|why|how|explain)\s*\?*$/i.test(trimmed)) return true;
   return /^(hi|hello|hey|assalamu|salam|kemon|ki obostha|help|ar kichu|aro kichu|why|late|same message|upset|sorry|thanks|thank you|ok|okay|hmm|hm|bhai|apu)\b/i.test(
     trimmed
   );
+}
+
+function buildFollowUpExplanation(
+  previousAssistantText: string,
+  language: SupportedLanguage,
+  ragChunks: ReturnType<typeof retrieveRagChunks>,
+  toolContext: string
+): string {
+  const snippet = previousAssistantText.replace(/\s+/g, " ").trim().slice(0, 220);
+  const extraDetail = ragChunks[0]
+    ? language === "bn"
+      ? ragChunks[0].contentBn
+      : ragChunks[0].content
+    : "";
+
+  if (extraDetail) {
+    return [extraDetail, toolContext].filter(Boolean).join("");
+  }
+
+  return language === "bn"
+    ? `আগের উত্তরের ("${snippet}") বিষয়ে আরও নির্দিষ্ট কোন অংশটি বিস্তারিত জানতে চান—প্ল্যান, SLA, বিলিং নাকি আপনার ওয়ার্ক অর্ডার?`
+    : `Regarding my previous message ("${snippet}"), which part would you like clarified—coverage plan rules, arrival SLAs, billing, or a specific work order?`;
 }
 
 function buildConciseFallbackReply(
   message: string,
   language: SupportedLanguage,
   ragChunks: ReturnType<typeof retrieveRagChunks>,
-  toolContext: string
+  toolContext: string,
+  history: ChatHistoryItem[] = []
 ): string {
   const trimmed = message.trim().toLowerCase();
+  const lastAssistantMessage = [...history]
+    .reverse()
+    .find((h) => h.role === "assistant")?.content;
+
+  if (
+    !toolContext &&
+    lastAssistantMessage &&
+    /^(why|how|explain|keno|what\s*\?*|\?+)$/i.test(trimmed)
+  ) {
+    return buildFollowUpExplanation(lastAssistantMessage, language, ragChunks, toolContext);
+  }
 
   if (!toolContext) {
-    if (/^(hi|hello|hey|assalamu|salam|kemon|ki obostha|bhai|apu|help|ar kichu|aro kichu)\b/i.test(trimmed)) {
+    if (
+      /^(hi|hello|hey|assalamu|salam|kemon|ki obostha|bhai|apu|help|ar kichu|aro kichu)\b/i.test(
+        trimmed
+      )
+    ) {
       return language === "bn"
         ? "হ্যালো! আমি VoltOps অ্যাসিস্ট্যান্ট। আপনার প্ল্যান, ওয়ার্ক অর্ডার বা ব্রেকডাউন রিপোর্ট নিয়ে কীভাবে সাহায্য করতে পারি?"
         : "Hi there! I'm the VoltOps assistant. How can I help with your coverage plan, work order, or service request today?";
@@ -216,7 +512,7 @@ function buildConciseFallbackReply(
         : "Sorry about the delay or repeated reply. Tell me what you need—like a plan comparison, SLA check, or work order status—and I'll give you a direct answer.";
     }
 
-    if (/^(why|\?|keno)\b/i.test(trimmed) || trimmed === "?") {
+    if (/^(why|\?|keno|what\s*\?*)$/i.test(trimmed)) {
       return language === "bn"
         ? "আপনি কি VoltOps প্ল্যান, SLA, বা আপনার কোনো সার্ভিস রিকোয়েস্ট সম্পর্কে জানতে চাচ্ছেন? একটু নির্দিষ্ট করে বললে আমি দ্রুত সাহায্য করতে পারব।"
         : "Could you share a bit more detail? I can help with VoltOps plans, arrival SLAs, supported trades, or your work order status.";
@@ -241,9 +537,11 @@ function buildConciseFallbackReply(
 export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResponse> {
   const start = Date.now();
   const traceId = createTraceId();
-  const language: SupportedLanguage = req.language === "bn" ? "bn" : "en";
+  const resolvedLang = req.language ?? req.lang;
+  const language: SupportedLanguage = resolvedLang === "bn" ? "bn" : "en";
+  const history = normalizeHistory(req.history);
 
-  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const geminiConfigured = Boolean(getGeminiApiKey());
   const guardrail = checkInputGuardrail(req.message);
   if (!guardrail.allowed) {
     const blockedReply =
@@ -263,14 +561,17 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
       reply: blockedReply,
       language,
       route: "guardrail_blocked",
+      provider: "local",
       toolsUsed: [],
       traceId,
       cached: false,
+      timestamp: new Date().toISOString(),
     };
   }
 
   const toolsToRun = selectRelevantTools(req.message, req.role);
-  const isPublicFaqCandidate = req.role === "GUEST" || toolsToRun.length === 0;
+  const isSingleTurn = history.length === 0;
+  const isPublicFaqCandidate = isSingleTurn && (req.role === "GUEST" || toolsToRun.length === 0);
 
   if (isPublicFaqCandidate) {
     const cacheKey = getCacheKey(req.message, language);
@@ -289,14 +590,23 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
         reply: cached.reply,
         language,
         route: "cache",
+        provider: "local",
         toolsUsed: [],
         traceId,
         cached: true,
+        timestamp: new Date().toISOString(),
       };
     }
   }
 
-  const ragChunks = retrieveRagChunks(req.message, 3);
+  let ragChunks = retrieveRagChunks(req.message, 3);
+  if (ragChunks.length === 0 && history.length > 0) {
+    const recentHistoryQuery = history
+      .slice(-2)
+      .map((h) => h.content)
+      .join(" ");
+    ragChunks = retrieveRagChunks(recentHistoryQuery, 3);
+  }
   const ragContext = ragChunks
     .map((c) => (language === "bn" ? c.contentBn : c.content))
     .join("\n\n");
@@ -309,12 +619,54 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
   const toolsUsed = toolResults.filter((r) => r.ok).map((r) => r.tool);
   const toolContext = formatToolResultsForReply(toolResults, language);
 
-  const systemPrompt = buildSystemPrompt(language, req.role === "GUEST" ? undefined : req.role);
-  const geminiResult = await callGemini(systemPrompt, req.message, ragContext, toolContext, req.history);
+  const accountContextSummary = await loadAuthenticatedAccountContext(
+    req.role,
+    req.userId,
+    toolResults
+  );
 
-  const route: ChatRouteType = geminiResult.text ? "gemini_agent" : "rag_tools";
-  const rawReply =
-    geminiResult.text || buildConciseFallbackReply(req.message, language, ragChunks, toolContext);
+  const systemPrompt = buildSystemPrompt(
+    language,
+    req.role === "GUEST" ? undefined : req.role,
+    accountContextSummary
+  );
+
+  const geminiResult = await callGemini(
+    systemPrompt,
+    req.message,
+    ragContext,
+    toolContext,
+    history
+  );
+
+  let fallbackResult: RemoteAiCallResult = { text: null };
+  if (!geminiResult.text) {
+    fallbackResult = await callFallbackProvider(
+      systemPrompt,
+      req.message,
+      ragContext,
+      toolContext,
+      history
+    );
+  }
+
+  let route: ChatRouteType;
+  let provider: ChatProviderType;
+  let rawReply: string;
+
+  if (geminiResult.text) {
+    route = "gemini_agent";
+    provider = "gemini";
+    rawReply = geminiResult.text;
+  } else if (fallbackResult.text) {
+    route = "fallback_agent";
+    provider = "fallback";
+    rawReply = fallbackResult.text;
+  } else {
+    route = "rag_tools";
+    provider = "local";
+    rawReply = buildConciseFallbackReply(req.message, language, ragChunks, toolContext, history);
+  }
 
   const reply = stripMarkdown(sanitizeOutput(rawReply));
 
@@ -325,6 +677,10 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
     });
   }
 
+  const combinedFallbackReason = [geminiResult.fallbackReason, fallbackResult.fallbackReason]
+    .filter(Boolean)
+    .join(" | ");
+
   recordChatTrace({
     traceId,
     role: req.role,
@@ -333,15 +689,17 @@ export async function runChatAgent(req: ChatAgentRequest): Promise<ChatAgentResp
     cacheHit: false,
     latencyMs: Date.now() - start,
     geminiConfigured,
-    ...(geminiResult.fallbackReason ? { fallbackReason: geminiResult.fallbackReason } : {}),
+    ...(combinedFallbackReason ? { fallbackReason: combinedFallbackReason } : {}),
   });
 
   return {
     reply,
     language,
     route,
+    provider,
     toolsUsed,
     traceId,
     cached: false,
+    timestamp: new Date().toISOString(),
   };
 }

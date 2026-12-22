@@ -6,7 +6,8 @@ import { getChatMetrics } from "../services/ai/observability";
 
 const chatRequestSchema = z.object({
   message: z.string().min(1, "Message is required").max(2000),
-  language: z.enum(["en", "bn"]).optional().default("en"),
+  language: z.enum(["en", "bn"]).optional(),
+  lang: z.enum(["en", "bn"]).optional(),
   history: z
     .array(
       z.object({
@@ -14,7 +15,7 @@ const chatRequestSchema = z.object({
         content: z.string().max(2000),
       })
     )
-    .max(20)
+    .max(50)
     .optional(),
 });
 
@@ -29,11 +30,13 @@ export async function handleChat(req: Request, res: Response) {
 
   const role = normalizeRole(req.user?.role);
   const userId = req.user?.userId;
+  const language = parsed.data.language ?? parsed.data.lang ?? "en";
+  const history = parsed.data.history?.slice(-10);
 
   const result = await runChatAgent({
     message: parsed.data.message,
-    language: parsed.data.language,
-    history: parsed.data.history,
+    language,
+    history,
     userId,
     role,
   });
