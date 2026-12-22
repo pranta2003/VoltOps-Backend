@@ -118,7 +118,11 @@ export async function getMyTechnicianProfile(
     return res.status(200).json({
       profile: {
         ...profile,
+        name: profile.user.name,
+        email: profile.user.email,
+        primaryTrade: profile.department,
         activeWorkOrderCount,
+        activeJobCount: activeWorkOrderCount,
       },
       activeWorkOrderCount,
     });
