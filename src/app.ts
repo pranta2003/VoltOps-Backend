@@ -27,6 +27,7 @@ export function createApp() {
   );
 
   app.use(express.json({ limit: "5mb" })); // lets us read JSON request bodies as req.body (up to 5mb for attachments)
+  app.use(express.urlencoded({ extended: true, limit: "5mb" })); // parses application/x-www-form-urlencoded (SSLCommerz POST callbacks)
   app.use(cloudflareMiddleware);
 
   app.get("/", (req, res) => {
