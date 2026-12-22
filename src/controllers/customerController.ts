@@ -1118,21 +1118,66 @@ export async function getCustomerInvoices(
       };
     });
 
-    const formattedWorkOrderInvoices = workOrderInvoices.map((inv) => ({
-      id: inv.id,
-      invoiceNumber: inv.invoiceNumber,
-      type: "WORK_ORDER",
-      currency: inv.currency,
-      subtotal: Number(inv.subtotal),
-      vatRate: Number(inv.vatRate),
-      vatAmount: Number(inv.vatAmount),
-      totalAmount: Number(inv.totalAmount),
-      status: inv.status,
-      issuedAt: inv.issuedAt,
-      paidAt: inv.paidAt,
-      dueDate: inv.dueDate,
-      createdAt: inv.createdAt,
-    }));
+    const workOrderMetaById = new Map<
+      string,
+      {
+        orderNumber: string;
+        extraPartsDescription: string | null;
+        requestCode: string | null;
+      }
+    >();
+    const workOrderIds = Array.from(
+      new Set(
+        workOrderInvoices
+          .map((inv: any) => inv.workOrderId)
+          .filter((id: unknown): id is string => typeof id === "string" && Boolean(id))
+      )
+    );
+    if (workOrderIds.length > 0 && typeof prisma.workOrder?.findMany === "function") {
+      try {
+        const wos = await prisma.workOrder.findMany({
+          where: { id: { in: workOrderIds } },
+          select: {
+            id: true,
+            orderNumber: true,
+            extraPartsDescription: true,
+            serviceRequest: { select: { trackingNumber: true } },
+          },
+        });
+        for (const wo of wos) {
+          workOrderMetaById.set(wo.id, {
+            orderNumber: wo.orderNumber,
+            extraPartsDescription: wo.extraPartsDescription ?? null,
+            requestCode: wo.serviceRequest?.trackingNumber ?? null,
+          });
+        }
+      } catch {
+        // Gracefully fall back if workOrder lookup is unavailable
+      }
+    }
+
+    const formattedWorkOrderInvoices = workOrderInvoices.map((inv: any) => {
+      const meta = inv.workOrderId ? workOrderMetaById.get(inv.workOrderId) : undefined;
+      return {
+        id: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        type: "WORK_ORDER",
+        workOrderId: inv.workOrderId ?? null,
+        workOrderCode: meta?.orderNumber ?? null,
+        requestCode: meta?.requestCode ?? null,
+        extraPartsDescription: meta?.extraPartsDescription ?? null,
+        currency: inv.currency,
+        subtotal: Number(inv.subtotal),
+        vatRate: Number(inv.vatRate),
+        vatAmount: Number(inv.vatAmount),
+        totalAmount: Number(inv.totalAmount),
+        status: inv.status,
+        issuedAt: inv.issuedAt,
+        paidAt: inv.paidAt,
+        dueDate: inv.dueDate,
+        createdAt: inv.createdAt,
+      };
+    });
 
     const outstandingBalance = formattedWorkOrderInvoices
       .filter((inv) => !["PAID", "VOID", "CANCELLED"].includes(inv.status))

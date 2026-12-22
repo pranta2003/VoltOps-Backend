@@ -18,6 +18,7 @@ router.patch("/:id/passport", requireAuth, authorize("ADMIN", "DISPATCHER"), upd
 
 // A technician can only ever see or toggle their OWN profile through these routes.
 router.get("/me", requireAuth, authorize("TECHNICIAN"), getMyTechnicianProfile);
+router.get("/passport", requireAuth, authorize("TECHNICIAN"), getMyTechnicianProfile);
 router.patch("/me/status", requireAuth, authorize("TECHNICIAN"), updateMyTechnicianStatus);
 
 export default router;

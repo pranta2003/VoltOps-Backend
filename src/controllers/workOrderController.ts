@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import {
   AssignmentAction,
+  InvoiceStatus,
   PrismaClient,
   Role,
   ServiceRequestPriority,
@@ -27,6 +28,7 @@ import {
 import {
   formatWorkOrderForCustomer,
   resolveDispatcherMap,
+  stripLaborSuffix,
 } from "../services/customerContactSanitizer";
 
 const prisma = new PrismaClient();
@@ -139,6 +141,17 @@ export async function listWorkOrders(
           },
           completionReport: true,
           serviceConfirmation: true,
+          invoice: {
+            select: {
+              id: true,
+              invoiceNumber: true,
+              status: true,
+              totalAmount: true,
+              currency: true,
+              issuedAt: true,
+              paidAt: true,
+            },
+          },
         },
       }),
     ]);
@@ -146,7 +159,10 @@ export async function listWorkOrders(
     if (role === "CUSTOMER") {
       const dispatcherMap = await resolveDispatcherMap(
         prisma,
-        workOrders.map((wo) => wo.assignedByDispatcherId)
+        workOrders.flatMap((wo) => [
+          wo.assignedByDispatcherId,
+          wo.dispatcherSignedOffBy,
+        ])
       );
       const customerOrders = workOrders.map((wo) =>
         formatWorkOrderForCustomer(wo, dispatcherMap)
@@ -566,6 +582,49 @@ export async function updateWorkOrderStatus(
         });
       }
 
+      if (
+        workOrder.assignedTechnicianId &&
+        typeof tx.technicianProfile?.update === "function"
+      ) {
+        if (nextStatus === WorkOrderStatus.TRAVELLING) {
+          await tx.technicianProfile
+            .update({
+              where: { id: workOrder.assignedTechnicianId },
+              data: { status: TechnicianStatus.TRAVELLING },
+            })
+            .catch(() => {});
+        } else if (nextStatus === WorkOrderStatus.ON_SITE) {
+          await tx.technicianProfile
+            .update({
+              where: { id: workOrder.assignedTechnicianId },
+              data: { status: TechnicianStatus.ON_JOB },
+            })
+            .catch(() => {});
+        } else if (
+          (nextStatus === WorkOrderStatus.CANCELLED ||
+            nextStatus === WorkOrderStatus.UNASSIGNED) &&
+          typeof tx.workOrder?.count === "function"
+        ) {
+          const otherActive = await tx.workOrder.count({
+            where: {
+              id: { not: workOrder.id },
+              assignedTechnicianId: workOrder.assignedTechnicianId,
+              status: {
+                notIn: [WorkOrderStatus.COMPLETED, WorkOrderStatus.CANCELLED],
+              },
+            },
+          });
+          if (otherActive === 0) {
+            await tx.technicianProfile
+              .update({
+                where: { id: workOrder.assignedTechnicianId },
+                data: { status: TechnicianStatus.AVAILABLE },
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
       return wo;
     });
 
@@ -662,14 +721,34 @@ export async function updateWorkOrderStatus(
   }
 }
 
-export const completionReportSchema = z.object({
-  diagnosticFindings: z.string().min(3).max(2000),
-  workPerformed: z.string().min(3).max(2000),
-  materialsUsed: z.unknown().optional(),
-  partsReplaced: z.unknown().optional(),
-  extraPartsCost: z.coerce.number().min(0).optional(),
-  extraPartsDescription: z.string().max(1000).nullable().optional(),
-});
+export const completionReportSchema = z
+  .object({
+    diagnosticFindings: z.string().max(2000).optional(),
+    workPerformed: z.string().max(2000).optional(),
+    notes: z.string().max(2000).optional(),
+    completionNotes: z.string().max(2000).optional(),
+    laborHours: z.unknown().optional(),
+    materialsUsed: z.unknown().optional(),
+    partsUsed: z.unknown().optional(),
+    partsReplaced: z.unknown().optional(),
+    extraPartsCost: z.coerce.number().min(0).optional(),
+    extraPartsDescription: z.string().max(1000).nullable().optional(),
+  })
+  .refine(
+    (data) => {
+      const candidate =
+        stripLaborSuffix(data.workPerformed) ||
+        stripLaborSuffix(data.diagnosticFindings) ||
+        stripLaborSuffix(data.completionNotes) ||
+        stripLaborSuffix(data.notes) ||
+        "";
+      return candidate.length >= 3;
+    },
+    {
+      message:
+        "Completion notes / workPerformed / diagnosticFindings must be at least 3 characters.",
+    }
+  );
 
 export async function submitCompletionReport(
   req: Request,
@@ -709,6 +788,29 @@ export async function submitCompletionReport(
       });
     }
 
+    const rawWorkPerformed =
+      req.body.workPerformed ??
+      req.body.completionNotes ??
+      req.body.notes ??
+      req.body.diagnosticFindings;
+    const rawDiagnostic =
+      req.body.diagnosticFindings ??
+      req.body.completionNotes ??
+      req.body.notes ??
+      req.body.workPerformed;
+
+    const cleanWorkPerformed =
+      stripLaborSuffix(rawWorkPerformed) || "Service work completed.";
+    const cleanDiagnostic =
+      stripLaborSuffix(rawDiagnostic) || cleanWorkPerformed;
+
+    const resolvedMaterials =
+      req.body.materialsUsed !== undefined
+        ? req.body.materialsUsed
+        : req.body.partsUsed !== undefined
+          ? req.body.partsUsed
+          : undefined;
+
     const extraPartsCost =
       typeof req.body.extraPartsCost === "number" && req.body.extraPartsCost > 0
         ? req.body.extraPartsCost
@@ -723,9 +825,9 @@ export async function submitCompletionReport(
       data: {
         workOrderId: workOrder.id,
         technicianId: technician.id,
-        diagnosticFindings: req.body.diagnosticFindings,
-        workPerformed: req.body.workPerformed,
-        materialsUsed: req.body.materialsUsed ?? undefined,
+        diagnosticFindings: cleanDiagnostic,
+        workPerformed: cleanWorkPerformed,
+        materialsUsed: resolvedMaterials ?? undefined,
         partsReplaced: req.body.partsReplaced ?? undefined,
       },
     });
@@ -805,13 +907,38 @@ export async function signOffWorkOrder(
         );
       }
 
-      const bodyExtraCost =
-        typeof req.body?.extraPartsCost === "number"
-          ? req.body.extraPartsCost
+      const parsedExtraCost =
+        req.body?.extraPartsCost !== undefined &&
+        req.body?.extraPartsCost !== null &&
+        req.body?.extraPartsCost !== ""
+          ? Number(req.body.extraPartsCost)
           : undefined;
+      const bodyExtraCost =
+        parsedExtraCost !== undefined && Number.isFinite(parsedExtraCost)
+          ? parsedExtraCost
+          : undefined;
+
+      const rawMaterials =
+        req.body?.materialsUsed !== undefined
+          ? req.body.materialsUsed
+          : req.body?.partsUsed;
+
       const bodyExtraDesc =
         typeof req.body?.extraPartsDescription === "string"
           ? req.body.extraPartsDescription.trim()
+          : typeof rawMaterials === "string"
+            ? rawMaterials.trim()
+            : undefined;
+
+      const rawDispatcherNote =
+        typeof req.body?.dispatcherNote === "string"
+          ? req.body.dispatcherNote
+          : typeof req.body?.approvalNote === "string"
+            ? req.body.approvalNote
+            : undefined;
+      const finalDispatcherNote =
+        rawDispatcherNote !== undefined
+          ? rawDispatcherNote.trim() || null
           : undefined;
 
       const finalExtraPartsCost =
@@ -821,41 +948,79 @@ export async function signOffWorkOrder(
           ? bodyExtraDesc || null
           : workOrder.extraPartsDescription ?? null;
 
+      if (
+        rawMaterials !== undefined &&
+        typeof tx.workCompletionReport?.update === "function"
+      ) {
+        await tx.workCompletionReport.update({
+          where: { id: workOrder.completionReport.id },
+          data: { materialsUsed: rawMaterials },
+        });
+      }
+
+      const now = new Date();
       const updated = await tx.workOrder.update({
         where: { id: workOrder.id },
         data: {
           dispatcherSignedOff: true,
-          dispatcherSignedOffAt: new Date(),
+          dispatcherSignedOffAt: now,
           dispatcherSignedOffBy: dispatcherId,
           status: WorkOrderStatus.COMPLETED,
           extraPartsCost: finalExtraPartsCost,
           extraPartsDescription: finalExtraPartsDescription,
+          ...(finalDispatcherNote !== undefined
+            ? { dispatcherNote: finalDispatcherNote }
+            : {}),
         },
       });
 
       if (finalExtraPartsCost > 0) {
         const desc = finalExtraPartsDescription || "Extra parts";
-        const invoiceNumber = `INV-EP-${Date.now().toString().slice(-6)}`;
-        await tx.invoice.create({
-          data: {
-            invoiceNumber,
-            workOrderId: workOrder.id,
-            customerId: workOrder.customerId,
-            subtotal: finalExtraPartsCost,
-            vatAmount: 0,
-            totalAmount: finalExtraPartsCost,
-            items: {
-              create: [
-                {
-                  description: `${desc} (${workOrder.orderNumber})`,
-                  quantity: 1,
-                  unitPrice: finalExtraPartsCost,
-                  lineTotal: finalExtraPartsCost,
-                },
-              ],
+        const existingInvoice =
+          typeof tx.invoice?.findUnique === "function"
+            ? await tx.invoice.findUnique({ where: { workOrderId: workOrder.id } })
+            : null;
+
+        if (!existingInvoice) {
+          const invoiceNumber = `INV-EP-${Date.now().toString().slice(-6)}`;
+          await tx.invoice.create({
+            data: {
+              invoiceNumber,
+              workOrderId: workOrder.id,
+              customerId: workOrder.customerId,
+              currency: "BDT",
+              subtotal: finalExtraPartsCost,
+              vatRate: 0,
+              vatAmount: 0,
+              totalAmount: finalExtraPartsCost,
+              status: InvoiceStatus.ISSUED,
+              issuedAt: now,
+              dueDate: new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000),
+              items: {
+                create: [
+                  {
+                    description: `${desc} (${workOrder.orderNumber})`,
+                    quantity: 1,
+                    unitPrice: finalExtraPartsCost,
+                    lineTotal: finalExtraPartsCost,
+                  },
+                ],
+              },
             },
-          },
-        });
+          });
+        } else if (existingInvoice.status === InvoiceStatus.DRAFT) {
+          await tx.invoice.update({
+            where: { id: existingInvoice.id },
+            data: {
+              subtotal: finalExtraPartsCost,
+              vatRate: 0,
+              vatAmount: 0,
+              totalAmount: finalExtraPartsCost,
+              status: InvoiceStatus.ISSUED,
+              issuedAt: now,
+            },
+          });
+        }
 
         const customerName = workOrder.customer.user?.name || "Customer";
         await tx.auditLog.create({
@@ -880,16 +1045,40 @@ export async function signOffWorkOrder(
         });
       }
 
+      if (
+        workOrder.assignedTechnicianId &&
+        typeof tx.workOrder?.count === "function" &&
+        typeof tx.technicianProfile?.update === "function"
+      ) {
+        const remainingActive = await tx.workOrder.count({
+          where: {
+            id: { not: workOrder.id },
+            assignedTechnicianId: workOrder.assignedTechnicianId,
+            status: {
+              notIn: [WorkOrderStatus.COMPLETED, WorkOrderStatus.CANCELLED],
+            },
+          },
+        });
+        if (remainingActive === 0) {
+          await tx.technicianProfile
+            .update({
+              where: { id: workOrder.assignedTechnicianId },
+              data: { status: TechnicianStatus.AVAILABLE },
+            })
+            .catch(() => {});
+        }
+      }
+
       await createNotificationIfNotSelf(tx, {
         recipientId: workOrder.customer.userId,
         actorId: dispatcherId,
         title:
           finalExtraPartsCost > 0
-            ? `Work Order ${workOrder.orderNumber} Completed — Invoice Ready`
+            ? `Work Order ${workOrder.orderNumber} Completed — Parts Invoice Ready`
             : `Work Order ${workOrder.orderNumber} Completed`,
         message:
           finalExtraPartsCost > 0
-            ? `Your service work order ${workOrder.orderNumber} is complete. Extra-parts invoice (৳${finalExtraPartsCost}) is ready to pay.`
+            ? `Your service work order ${workOrder.orderNumber} is complete. Extra parts (${finalExtraPartsDescription || "parts"}) cost ৳${finalExtraPartsCost} — invoice is ready to pay.`
             : `Your service work order ${workOrder.orderNumber} has been signed off and completed.`,
         type: "WORK_ORDER_COMPLETED",
         link: `/work-orders/${workOrder.id}`,

@@ -13,6 +13,7 @@ import { notifyUsersByRole } from "../services/notificationService";
 import {
   formatWorkOrderForCustomer,
   resolveDispatcherMap,
+  stripLaborSuffix,
 } from "../services/customerContactSanitizer";
 
 const prisma = new PrismaClient();
@@ -29,6 +30,10 @@ const WORK_ORDER_SELECT = {
   completedAt: true,
   dispatcherSignedOff: true,
   dispatcherSignedOffAt: true,
+  dispatcherSignedOffBy: true,
+  extraPartsCost: true,
+  extraPartsDescription: true,
+  dispatcherNote: true,
   assignedTechnician: {
     select: {
       id: true,
@@ -54,25 +59,49 @@ const WORK_ORDER_SELECT = {
       submittedAt: true,
     },
   },
+  invoice: {
+    select: {
+      id: true,
+      invoiceNumber: true,
+      status: true,
+      totalAmount: true,
+      currency: true,
+      issuedAt: true,
+      paidAt: true,
+    },
+  },
 } as const;
 
 function attachResolutionSummary<
-  T extends { workOrder?: { completionReport?: { workPerformed: string } | null } | null }
+  T extends {
+    trackingNumber?: string;
+    workOrder?: { completionReport?: { workPerformed: string } | null } | null;
+  }
 >(
   sr: T,
   role?: string,
   dispatcherMap?: Map<string, { id: string; name: string; email: string }>
 ): T {
-  if (!sr.workOrder) return sr;
+  const requestCode = sr.trackingNumber ?? null;
+  if (!sr.workOrder) {
+    return {
+      ...sr,
+      ...(requestCode ? { requestCode } : {}),
+    };
+  }
   const shapedWorkOrder =
     role === Role.CUSTOMER && dispatcherMap
-      ? formatWorkOrderForCustomer(sr.workOrder, dispatcherMap)
+      ? formatWorkOrderForCustomer(sr.workOrder, dispatcherMap, requestCode)
       : sr.workOrder;
+  const cleanedSummary = stripLaborSuffix(
+    sr.workOrder.completionReport?.workPerformed
+  );
   return {
     ...sr,
+    ...(requestCode ? { requestCode } : {}),
     workOrder: {
       ...shapedWorkOrder,
-      resolutionSummary: sr.workOrder.completionReport?.workPerformed ?? null,
+      resolutionSummary: cleanedSummary ?? null,
     },
   };
 }
@@ -331,7 +360,10 @@ export async function listServiceRequests(
       role === Role.CUSTOMER
         ? await resolveDispatcherMap(
             prisma,
-            requests.map((r) => r.workOrder?.assignedByDispatcherId)
+            requests.flatMap((r) => [
+              r.workOrder?.assignedByDispatcherId,
+              (r.workOrder as any)?.dispatcherSignedOffBy,
+            ])
           )
         : undefined;
 
@@ -388,6 +420,7 @@ export async function getServiceRequestById(
       role === Role.CUSTOMER && serviceRequest.workOrder
         ? await resolveDispatcherMap(prisma, [
             serviceRequest.workOrder.assignedByDispatcherId,
+            (serviceRequest.workOrder as any).dispatcherSignedOffBy,
           ])
         : undefined;
 

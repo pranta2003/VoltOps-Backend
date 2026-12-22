@@ -87,6 +87,8 @@ model User {
   technicianProfile TechnicianProfile?
   customerProfile   CustomerProfile?
   notifications     Notification[]
+  sentMessages      DirectMessage[]    @relation("SentDirectMessages")
+  receivedMessages  DirectMessage[]    @relation("ReceivedDirectMessages")
 
   @@map("users")
 }
@@ -461,6 +463,7 @@ model WorkOrder {
   dispatcherSignedOffBy  String?
   extraPartsCost         Float                  @default(0)
   extraPartsDescription  String?
+  dispatcherNote         String?
   cancellationReason     String?
   createdAt              DateTime               @default(now())
   updatedAt              DateTime               @updatedAt
@@ -735,4 +738,24 @@ model StaffReport {
   @@index([status, createdAt])
   @@index([targetUserId])
   @@map("staff_reports")
+}
+
+// ============================================================================
+// IN-APP DIRECT MESSAGING (RBAC-Enforced Role-to-Role Messaging)
+// ============================================================================
+
+model DirectMessage {
+  id            String    @id @default(cuid())
+  senderId      String
+  sender        User      @relation("SentDirectMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  recipientId   String
+  recipient     User      @relation("ReceivedDirectMessages", fields: [recipientId], references: [id], onDelete: Cascade)
+  referenceCode String?
+  body          String
+  readAt        DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([senderId, recipientId, createdAt])
+  @@index([recipientId, readAt])
+  @@map("direct_messages")
 }
