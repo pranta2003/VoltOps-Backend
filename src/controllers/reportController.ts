@@ -2,6 +2,10 @@ import { Request, Response, NextFunction } from "express";
 import { Role } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
+import {
+  createNotificationIfNotSelf,
+  notifyUsersByRole,
+} from "../services/notificationService";
 
 const createReportSchema = z.object({
   targetName: z.string().trim().min(1, "Target name is required.").max(120),
@@ -74,6 +78,26 @@ export async function createStaffReport(
         status: "OPEN",
       },
     });
+
+    await notifyUsersByRole(prisma, {
+      role: Role.ADMIN,
+      actorId: req.user!.userId,
+      type: "STAFF_REPORT_SUBMITTED",
+      title: `New ${category} Report (${reporterRole})`,
+      message: `${reporterRole} submitted a ${category} report regarding ${targetName}.`,
+      link: "/admin/reports",
+    }).catch(() => {});
+
+    if (reporterRole === Role.TECHNICIAN) {
+      await notifyUsersByRole(prisma, {
+        role: Role.DISPATCHER,
+        actorId: req.user!.userId,
+        type: "TECHNICIAN_REPORT_SUBMITTED",
+        title: `Technician ${category} Report`,
+        message: `Technician submitted a ${category} issue report: ${description.slice(0, 120)}`,
+        link: "/dispatcher",
+      }).catch(() => {});
+    }
 
     return res.status(201).json({ report });
   } catch (err) {
@@ -177,6 +201,24 @@ export async function actionStaffReport(
         },
       });
     });
+
+    if (existing.reporterId) {
+      await createNotificationIfNotSelf(prisma, {
+        recipientId: existing.reporterId,
+        actorId: req.user!.userId,
+        type: "REPORT_RESPONSE",
+        title: `Report ${status === "RESOLVED" ? "Resolved" : "Dismissed"}`,
+        message: adminAction
+          ? `Response to your ${existing.category || "staff"} report: ${adminAction}`
+          : `Your report regarding ${existing.targetName || "staff"} has been ${status.toLowerCase()}.`,
+        link:
+          existing.reporterRole === Role.CUSTOMER
+            ? "/customer"
+            : existing.reporterRole === Role.TECHNICIAN
+              ? "/technician"
+              : "/dispatcher",
+      }).catch(() => {});
+    }
 
     return res.json({ report: updated });
   } catch (err) {

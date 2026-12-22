@@ -9,6 +9,10 @@ import {
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
+import {
+  createNotificationIfNotSelf,
+  notifyUsersByRole,
+} from "../services/notificationService";
 
 const ALLOWED_ATTACHMENT_MIMES = [
   "application/pdf",
@@ -72,7 +76,7 @@ export async function createLeaveRequest(
 
     const profile = await prisma.technicianProfile.findUnique({
       where: { userId: req.user!.userId },
-      select: { id: true },
+      select: { id: true, user: { select: { name: true } } },
     });
 
     if (!profile) {
@@ -109,6 +113,32 @@ export async function createLeaveRequest(
         status: LeaveRequestStatus.PENDING,
       },
     });
+
+    const techName = profile.user?.name || "Technician";
+    const startLabel = startDate.toISOString().slice(0, 10);
+    const endLabel = endDate.toISOString().slice(0, 10);
+    const durationDays =
+      Math.ceil((endDate.getTime() - startDate.getTime()) / 86_400_000) + 1;
+
+    await notifyUsersByRole(prisma, {
+      role: Role.DISPATCHER,
+      actorId: req.user!.userId,
+      type: "LEAVE_REQUEST_SUBMITTED",
+      title: `Leave Request Submitted — ${techName}`,
+      message: `${techName} requested ${leaveType} leave (${startLabel} to ${endLabel}).`,
+      link: "/dispatcher/leave",
+    }).catch(() => {});
+
+    if (leaveType === "EMERGENCY" || durationDays >= 3) {
+      await notifyUsersByRole(prisma, {
+        role: Role.ADMIN,
+        actorId: req.user!.userId,
+        type: "LEAVE_REQUEST_ESCALATED",
+        title: `Escalated Leave Request (${leaveType})`,
+        message: `${techName} requested ${durationDays}-day ${leaveType} leave (${startLabel} to ${endLabel}).`,
+        link: "/admin",
+      }).catch(() => {});
+    }
 
     return res.status(201).json({ leaveRequest });
   } catch (err) {
@@ -202,6 +232,7 @@ export async function reviewLeaveRequest(
     const result = await prisma.$transaction(async (tx) => {
       const existing = await tx.leaveRequest.findUnique({
         where: { id },
+        include: { technician: { select: { userId: true } } },
       });
 
       if (!existing) {
@@ -263,11 +294,28 @@ export async function reviewLeaveRequest(
         },
       });
 
-      return { leaveRequest: updatedLeave } as const;
+      return {
+        leaveRequest: updatedLeave,
+        technicianUserId: existing.technician?.userId ?? null,
+        leaveType: existing.leaveType,
+      } as const;
     });
 
     if ("errorStatus" in result && typeof result.errorStatus === "number") {
       return res.status(result.errorStatus).json({ error: result.error });
+    }
+
+    if (result.technicianUserId) {
+      await createNotificationIfNotSelf(prisma, {
+        recipientId: result.technicianUserId,
+        actorId: reviewerId,
+        type: status === "APPROVED" ? "LEAVE_APPROVED" : "LEAVE_REJECTED",
+        title: `Leave Request ${status === "APPROVED" ? "Approved" : "Rejected"}`,
+        message: reviewNotes
+          ? `Your ${result.leaveType} leave request was ${status.toLowerCase()}: ${reviewNotes}`
+          : `Your ${result.leaveType} leave request was ${status.toLowerCase()}.`,
+        link: "/technician/leave",
+      }).catch(() => {});
     }
 
     return res.status(200).json({ leaveRequest: result.leaveRequest });
@@ -288,7 +336,7 @@ export async function cancelLeaveRequest(
     const { id } = req.params;
     const profile = await prisma.technicianProfile.findUnique({
       where: { userId: req.user!.userId },
-      select: { id: true },
+      select: { id: true, user: { select: { name: true } } },
     });
 
     if (!profile) {
