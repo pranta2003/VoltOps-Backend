@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import {
   AssignmentAction,
   PrismaClient,
+  Role,
   ServiceRequestPriority,
   ServiceRequestStatus,
   SubscriptionStatus,
@@ -19,6 +20,14 @@ import {
 } from "../services/workOrderStateMachine";
 import { onWorkOrderCompleted } from "../services/workOrderHooks";
 import { emitToRole, emitToUser } from "../lib/socket";
+import {
+  createNotificationIfNotSelf,
+  notifyUsersByRole,
+} from "../services/notificationService";
+import {
+  formatWorkOrderForCustomer,
+  resolveDispatcherMap,
+} from "../services/customerContactSanitizer";
 
 const prisma = new PrismaClient();
 
@@ -119,8 +128,13 @@ export async function listWorkOrders(
               id: true,
               employeeId: true,
               branch: true,
+              department: true,
+              designation: true,
               status: true,
-              user: { select: { id: true, name: true, email: true } },
+              user:
+                role === "CUSTOMER"
+                  ? { select: { id: true, name: true } }
+                  : { select: { id: true, name: true, email: true } },
             },
           },
           completionReport: true,
@@ -128,6 +142,17 @@ export async function listWorkOrders(
         },
       }),
     ]);
+
+    if (role === "CUSTOMER") {
+      const dispatcherMap = await resolveDispatcherMap(
+        prisma,
+        workOrders.map((wo) => wo.assignedByDispatcherId)
+      );
+      const customerOrders = workOrders.map((wo) =>
+        formatWorkOrderForCustomer(wo, dispatcherMap)
+      );
+      return res.json(buildPaginatedResponse(customerOrders, total, page, limit));
+    }
 
     return res.json(buildPaginatedResponse(workOrders, total, page, limit));
   } catch (err) {
@@ -312,7 +337,14 @@ export async function assignWorkOrder(
     const dispatcherId = req.user!.userId;
 
     const result = await prisma.$transaction(async (tx) => {
-      const workOrder = await tx.workOrder.findUnique({ where: { id } });
+      const workOrder = await tx.workOrder.findUnique({
+        where: { id },
+        include: {
+          serviceRequest: { select: { facilityAddress: true } },
+          customer: { select: { userId: true } },
+          assignedTechnician: { select: { userId: true } },
+        },
+      });
       if (!workOrder) {
         throw new HttpError(404, "Work order not found.");
       }
@@ -347,6 +379,7 @@ export async function assignWorkOrder(
         );
       }
 
+      const previousTechUserId = workOrder.assignedTechnician?.userId ?? null;
       const action = workOrder.assignedTechnicianId
         ? AssignmentAction.REASSIGNED
         : AssignmentAction.ASSIGNED;
@@ -378,15 +411,48 @@ export async function assignWorkOrder(
         },
       });
 
-      await tx.notification.create({
-        data: {
-          userId: technician.user.id,
-          title: `Work Order ${workOrder.orderNumber} Assigned`,
-          message: `You have been assigned to ${workOrder.orderNumber} (${workOrder.category}).`,
-          type: "WORK_ORDER_ASSIGNED",
-          link: `/work-orders/${workOrder.id}`,
-        },
+      const location = workOrder.serviceRequest?.facilityAddress || "assigned site";
+      const isReassigned =
+        action === AssignmentAction.REASSIGNED &&
+        previousTechUserId &&
+        previousTechUserId !== technician.user.id;
+
+      // Notify assigned technician (with urgency & location), never self
+      await createNotificationIfNotSelf(tx, {
+        recipientId: technician.user.id,
+        actorId: dispatcherId,
+        title: `New Work Order ${workOrder.orderNumber} Assigned`,
+        message: `${workOrder.category} (${workOrder.priority}) at ${location}.`,
+        type: "WORK_ORDER_ASSIGNED",
+        link: `/technician`,
+        emitSocket: false,
       });
+
+      // Notify previously assigned technician if reassigned away
+      if (isReassigned && previousTechUserId) {
+        await createNotificationIfNotSelf(tx, {
+          recipientId: previousTechUserId,
+          actorId: dispatcherId,
+          title: `Work Order ${workOrder.orderNumber} Reassigned`,
+          message: `Work order ${workOrder.orderNumber} has been reassigned to another technician.`,
+          type: "WORK_ORDER_REASSIGNED",
+          link: `/technician`,
+          emitSocket: false,
+        });
+      }
+
+      // Notify customer with technician name & trade only (no personal phone/email)
+      if (workOrder.customer?.userId) {
+        await createNotificationIfNotSelf(tx, {
+          recipientId: workOrder.customer.userId,
+          actorId: dispatcherId,
+          title: `Technician Assigned — ${workOrder.orderNumber}`,
+          message: `${technician.user.name} (${workOrder.category}) has been assigned to your service request.`,
+          type: "TECHNICIAN_ASSIGNED",
+          link: `/customer`,
+          emitSocket: false,
+        });
+      }
 
       return { workOrder: updated, technicianUserId: technician.user.id, action };
     });
@@ -436,6 +502,7 @@ export async function updateWorkOrderStatus(
       where: { id },
       include: {
         customer: { select: { userId: true } },
+        assignedTechnician: { select: { userId: true } },
       },
     });
 
@@ -502,6 +569,80 @@ export async function updateWorkOrderStatus(
       return wo;
     });
 
+    // Role-relevant, non-self-action notifications after status transition
+    if (nextStatus === WorkOrderStatus.TRAVELLING) {
+      await createNotificationIfNotSelf(prisma, {
+        recipientId: workOrder.customer.userId,
+        actorId: userId,
+        type: "TECHNICIAN_ON_THE_WAY",
+        title: `Technician On the Way — ${updated.orderNumber}`,
+        message: `Your assigned technician is on the way for ${updated.category}.`,
+        link: "/customer",
+      }).catch(() => {});
+    } else if (nextStatus === WorkOrderStatus.ON_SITE) {
+      await createNotificationIfNotSelf(prisma, {
+        recipientId: workOrder.customer.userId,
+        actorId: userId,
+        type: "TECHNICIAN_ARRIVED",
+        title: `Technician Arrived — ${updated.orderNumber}`,
+        message: `Your assigned technician has arrived on site for ${updated.orderNumber}.`,
+        link: "/customer",
+      }).catch(() => {});
+
+      if (updated.slaMet === false) {
+        await notifyUsersByRole(prisma, {
+          role: Role.DISPATCHER,
+          actorId: userId,
+          type: "SLA_BREACH",
+          title: `SLA Breach — ${updated.orderNumber}`,
+          message: `Technician arrived after SLA deadline on ${updated.orderNumber} (${updated.priority}).`,
+          link: "/dispatcher",
+        }).catch(() => {});
+        await notifyUsersByRole(prisma, {
+          role: Role.ADMIN,
+          actorId: userId,
+          type: "SLA_BREACH",
+          title: `Critical SLA Breach — ${updated.orderNumber}`,
+          message: `Arrival SLA was breached on ${updated.orderNumber} (${updated.category}).`,
+          link: "/admin/audit",
+        }).catch(() => {});
+      }
+    } else if (
+      nextStatus === WorkOrderStatus.WORK_COMPLETED_AWAITING_CONFIRMATION
+    ) {
+      await notifyUsersByRole(prisma, {
+        role: Role.DISPATCHER,
+        actorId: userId,
+        type: "COMPLETION_AWAITING_APPROVAL",
+        title: `Completion Awaiting Sign-Off — ${updated.orderNumber}`,
+        message: `Technician marked ${updated.orderNumber} complete and ready for dispatcher approval.`,
+        link: "/dispatcher",
+      }).catch(() => {});
+    } else if (nextStatus === WorkOrderStatus.CANCELLED) {
+      if (workOrder.assignedTechnician?.userId) {
+        await createNotificationIfNotSelf(prisma, {
+          recipientId: workOrder.assignedTechnician.userId,
+          actorId: userId,
+          type: "WORK_ORDER_CANCELLED",
+          title: `Work Order ${updated.orderNumber} Cancelled`,
+          message: cancellationReason
+            ? `Cancelled: ${cancellationReason}`
+            : `Work order ${updated.orderNumber} has been cancelled.`,
+          link: "/technician",
+        }).catch(() => {});
+      }
+      await createNotificationIfNotSelf(prisma, {
+        recipientId: workOrder.customer.userId,
+        actorId: userId,
+        type: "WORK_ORDER_CANCELLED",
+        title: `Work Order ${updated.orderNumber} Cancelled`,
+        message: cancellationReason
+          ? `Your work order was cancelled: ${cancellationReason}`
+          : `Your work order ${updated.orderNumber} has been cancelled.`,
+        link: "/customer",
+      }).catch(() => {});
+    }
+
     emitToUser(workOrder.customer.userId, "work-order:status-changed", {
       workOrderId: updated.id,
       orderNumber: updated.orderNumber,
@@ -526,6 +667,8 @@ export const completionReportSchema = z.object({
   workPerformed: z.string().min(3).max(2000),
   materialsUsed: z.unknown().optional(),
   partsReplaced: z.unknown().optional(),
+  extraPartsCost: z.coerce.number().min(0).optional(),
+  extraPartsDescription: z.string().max(1000).nullable().optional(),
 });
 
 export async function submitCompletionReport(
@@ -597,6 +740,21 @@ export async function submitCompletionReport(
       });
     }
 
+    await notifyUsersByRole(prisma, {
+      role: Role.DISPATCHER,
+      actorId: userId,
+      type: extraPartsCost > 0 ? "EXTRA_PARTS_SUBMITTED" : "COMPLETION_REPORT_SUBMITTED",
+      title:
+        extraPartsCost > 0
+          ? `Extra-Parts Cost Awaiting Approval — ${workOrder.orderNumber}`
+          : `Completion Report Submitted — ${workOrder.orderNumber}`,
+      message:
+        extraPartsCost > 0
+          ? `Technician submitted extra parts (৳${extraPartsCost}${extraPartsDescription ? ` — ${extraPartsDescription}` : ""}) for ${workOrder.orderNumber}.`
+          : `Technician submitted completion report for ${workOrder.orderNumber} awaiting dispatcher sign-off.`,
+      link: "/dispatcher",
+    }).catch(() => {});
+
     return res.status(201).json({ completionReport: report });
   } catch (err) {
     next(err);
@@ -617,6 +775,9 @@ export async function signOffWorkOrder(
         where: { id },
         include: {
           completionReport: true,
+          assignedTechnician: {
+            select: { userId: true },
+          },
           customer: {
             select: {
               userId: true,
@@ -719,15 +880,42 @@ export async function signOffWorkOrder(
         });
       }
 
-      await tx.notification.create({
-        data: {
-          userId: workOrder.customer.userId,
-          title: `Work Order ${workOrder.orderNumber} Completed`,
-          message: `Your service work order ${workOrder.orderNumber} has been signed off and completed.`,
-          type: "WORK_ORDER_COMPLETED",
-          link: `/work-orders/${workOrder.id}`,
-        },
+      await createNotificationIfNotSelf(tx, {
+        recipientId: workOrder.customer.userId,
+        actorId: dispatcherId,
+        title:
+          finalExtraPartsCost > 0
+            ? `Work Order ${workOrder.orderNumber} Completed — Invoice Ready`
+            : `Work Order ${workOrder.orderNumber} Completed`,
+        message:
+          finalExtraPartsCost > 0
+            ? `Your service work order ${workOrder.orderNumber} is complete. Extra-parts invoice (৳${finalExtraPartsCost}) is ready to pay.`
+            : `Your service work order ${workOrder.orderNumber} has been signed off and completed.`,
+        type: "WORK_ORDER_COMPLETED",
+        link: `/work-orders/${workOrder.id}`,
+        emitSocket: false,
       });
+
+      if (workOrder.assignedTechnician?.userId) {
+        await createNotificationIfNotSelf(tx, {
+          recipientId: workOrder.assignedTechnician.userId,
+          actorId: dispatcherId,
+          title:
+            finalExtraPartsCost > 0
+              ? `Completion & Extra Parts Approved — ${workOrder.orderNumber}`
+              : `Work Order ${workOrder.orderNumber} Signed Off`,
+          message:
+            finalExtraPartsCost > 0
+              ? `Dispatcher approved your completion report and extra parts (৳${finalExtraPartsCost}) on ${workOrder.orderNumber}.`
+              : `Dispatcher approved and signed off ${workOrder.orderNumber}.`,
+          type:
+            finalExtraPartsCost > 0
+              ? "EXTRA_PARTS_APPROVED"
+              : "COMPLETION_APPROVED",
+          link: `/technician`,
+          emitSocket: false,
+        });
+      }
 
       return { workOrder: updated, customerUserId: workOrder.customer.userId };
     });
