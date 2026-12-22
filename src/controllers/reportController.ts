@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { Role } from "@prisma/client";
+import { AuditCategory, AuditSeverity, Role } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import {
@@ -15,8 +15,13 @@ const createReportSchema = z.object({
 });
 
 const actionReportSchema = z.object({
-  status: z.enum(["RESOLVED", "DISMISSED"]),
+  status: z.enum(["RESOLVED", "DISMISSED"]).optional(),
+  action: z
+    .enum(["RESOLVE", "RESOLVED", "DISMISS", "DISMISSED", "DEACTIVATE"])
+    .optional(),
   adminAction: z.string().trim().max(500).optional(),
+  note: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(500).optional(),
   deactivateTarget: z.boolean().optional(),
 });
 
@@ -139,6 +144,7 @@ export async function listStaffReports(
     const data = reports.map((r) => {
       const reporter = userMap.get(r.reporterId);
       const target = r.targetUserId ? userMap.get(r.targetUserId) : undefined;
+      const targetActive = target?.isActive ?? true;
       return {
         id: r.id,
         reporterName: reporter?.name ?? "Unknown User",
@@ -146,9 +152,13 @@ export async function listStaffReports(
         targetName: r.targetName || target?.name || "Unknown User",
         targetRole: r.targetRole,
         targetUserId: r.targetUserId,
-        targetIsActive: target?.isActive ?? true,
+        targetActive,
+        targetIsActive: targetActive,
+        category: r.category,
         description: r.description,
         status: r.status,
+        adminAction: r.adminAction ?? null,
+        resolvedById: r.resolvedById ?? null,
         createdAt: r.createdAt,
       };
     });
@@ -171,46 +181,145 @@ export async function actionStaffReport(
     const { id } = req.params;
     const parsed = actionReportSchema.safeParse(req.body);
     if (!parsed.success) {
+      const msg = parsed.error.errors[0]?.message || "Invalid report action payload";
       return res.status(400).json({
-        error: "Invalid report action payload",
+        error: msg,
+        message: msg,
         details: parsed.error.flatten(),
       });
     }
 
-    const existing = await prisma.staffReport.findUnique({ where: { id } });
-    if (!existing) {
-      return res.status(404).json({ error: "Report not found." });
+    const rawAction = parsed.data.action;
+    const resolvedStatus: "RESOLVED" | "DISMISSED" | undefined =
+      parsed.data.status ??
+      (rawAction === "DISMISS" || rawAction === "DISMISSED"
+        ? "DISMISSED"
+        : rawAction === "RESOLVE" ||
+            rawAction === "RESOLVED" ||
+            rawAction === "DEACTIVATE"
+          ? "RESOLVED"
+          : undefined);
+
+    if (!resolvedStatus) {
+      const msg = "status ('RESOLVED' | 'DISMISSED') or action is required.";
+      return res.status(400).json({ error: msg, message: msg });
     }
 
-    const { status, adminAction, deactivateTarget } = parsed.data;
+    const deactivateTarget =
+      parsed.data.deactivateTarget ?? (rawAction === "DEACTIVATE" ? true : undefined);
+    const adminAction =
+      parsed.data.adminAction ?? parsed.data.note ?? parsed.data.notes;
+
+    const existing = await prisma.staffReport.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({
+        error: "Report not found.",
+        message: "Report not found.",
+      });
+    }
+
+    if (existing.status === "RESOLVED" || existing.status === "DISMISSED") {
+      const msg = `Report is already ${existing.status.toLowerCase()} and cannot be modified.`;
+      return res.status(409).json({ error: msg, message: msg });
+    }
+
+    const actorId = req.user!.userId;
+
+    let resolvedTargetUserId = existing.targetUserId ?? null;
+    if (deactivateTarget === true && !resolvedTargetUserId && existing.targetName) {
+      const matched = await prisma.user.findFirst({
+        where: {
+          name: { equals: existing.targetName.trim(), mode: "insensitive" },
+          ...(existing.targetRole ? { role: existing.targetRole } : {}),
+        },
+        select: { id: true },
+      });
+      resolvedTargetUserId = matched?.id ?? null;
+    }
+
+    if (deactivateTarget === true && !resolvedTargetUserId) {
+      const msg =
+        "Cannot deactivate target: matching user account could not be found for this report.";
+      return res.status(400).json({ error: msg, message: msg });
+    }
+
+    if (deactivateTarget === true && resolvedTargetUserId === actorId) {
+      const msg = "Admins cannot deactivate their own account.";
+      return res.status(400).json({ error: msg, message: msg });
+    }
 
     const updated = await prisma.$transaction(async (tx) => {
-      if (typeof deactivateTarget === "boolean" && existing.targetUserId) {
+      if (typeof deactivateTarget === "boolean" && resolvedTargetUserId) {
         await tx.user.update({
-          where: { id: existing.targetUserId },
+          where: { id: resolvedTargetUserId },
           data: { isActive: !deactivateTarget },
         });
       }
 
-      return tx.staffReport.update({
+      const updatedReport = await tx.staffReport.update({
         where: { id },
         data: {
-          status,
+          status: resolvedStatus,
           adminAction: adminAction ?? null,
-          resolvedById: req.user!.userId,
+          resolvedById: actorId,
+          ...(resolvedTargetUserId && !existing.targetUserId
+            ? { targetUserId: resolvedTargetUserId }
+            : {}),
         },
       });
+
+      const actor =
+        typeof tx.user?.findUnique === "function"
+          ? await tx.user.findUnique({
+              where: { id: actorId },
+              select: { name: true, email: true },
+            })
+          : null;
+      const actorName =
+        actor?.name?.trim() || actor?.email || req.user!.email || "Admin";
+      const targetLabel =
+        existing.targetName?.trim() ||
+        existing.targetRole ||
+        "Staff Report";
+
+      if (typeof (tx as any).auditLog?.create === "function") {
+        await (tx as any).auditLog.create({
+          data: {
+            actorId,
+            actorName,
+            actorRole: req.user!.role as Role,
+            category: deactivateTarget
+              ? AuditCategory.ACCOUNT
+              : AuditCategory.SECURITY,
+            action: deactivateTarget
+              ? "STAFF_REPORT_RESOLVED_AND_DEACTIVATED"
+              : resolvedStatus === "RESOLVED"
+                ? "STAFF_REPORT_RESOLVED"
+                : "STAFF_REPORT_DISMISSED",
+            targetEntity: targetLabel,
+            targetId: existing.id,
+            severity: deactivateTarget
+              ? AuditSeverity.WARNING
+              : AuditSeverity.INFO,
+            details: `${actorName} ${resolvedStatus.toLowerCase()} report against ${targetLabel}${
+              deactivateTarget ? " and deactivated account" : ""
+            }${adminAction ? `: ${adminAction}` : ""}`,
+          },
+        });
+      }
+
+      return updatedReport;
     });
 
     if (existing.reporterId) {
       await createNotificationIfNotSelf(prisma, {
         recipientId: existing.reporterId,
-        actorId: req.user!.userId,
+        actorId,
         type: "REPORT_RESPONSE",
-        title: `Report ${status === "RESOLVED" ? "Resolved" : "Dismissed"}`,
+        title: `Report ${resolvedStatus === "RESOLVED" ? "Resolved" : "Dismissed"}`,
         message: adminAction
           ? `Response to your ${existing.category || "staff"} report: ${adminAction}`
-          : `Your report regarding ${existing.targetName || "staff"} has been ${status.toLowerCase()}.`,
+          : `Your report regarding ${existing.targetName || "staff"} has been ${resolvedStatus.toLowerCase()}.`,
         link:
           existing.reporterRole === Role.CUSTOMER
             ? "/customer"
@@ -220,7 +329,10 @@ export async function actionStaffReport(
       }).catch(() => {});
     }
 
-    return res.json({ report: updated });
+    return res.json({
+      report: updated,
+      message: `Report ${resolvedStatus.toLowerCase()} successfully.`,
+    });
   } catch (err) {
     next(err);
   }

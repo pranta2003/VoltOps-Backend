@@ -16,5 +16,6 @@ router.get("/metrics", getDispatcherMetrics);
 router.get("/work-orders", getDispatcherWorkOrders);
 router.get("/requests", getDispatcherRequests);
 router.get("/events", getDispatcherEvents);
+router.get("/audit", getDispatcherEvents);
 
 export default router;
