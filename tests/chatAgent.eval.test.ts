@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { clearChatCache, runChatAgent } from "../src/services/ai/cacheRouter";
+import { retrieveRagChunks } from "../src/services/ai/ragStore";
+import { buildSystemPrompt } from "../src/services/ai/systemPrompt";
 import { canInvokeTool } from "../src/services/ai/rbac";
 import { executeTool } from "../src/services/ai/tools";
 import { prisma } from "../src/lib/prisma";
@@ -335,5 +337,60 @@ describe("VoltOps AI Support Agent Evals", () => {
     expect(typeof res.timestamp).toBe("string");
     expect(res.reply).not.toContain("Could you share a bit more detail?");
     expect(res.reply.toLowerCase()).toMatch(/bkash|sslcommerz|extra-parts|previous message/);
+  });
+
+  it("Natural greeting & small-talk eval: casual messages avoid RAG feature dumps and breakdown fallbacks", async () => {
+    const prompt = buildSystemPrompt("en");
+    expect(prompt).toContain("casual greeting or small talk");
+    expect(prompt).toContain("কেমন আছেন");
+
+    for (const casual of ["hi", "hey", "hello", "so whats up", "how are you", "what", "কেমন আছেন"]) {
+      expect(retrieveRagChunks(casual)).toEqual([]);
+    }
+    expect(retrieveRagChunks("hi, what is the price of Plan B?").map((c) => c.id)).toContain(
+      "coverage-plans"
+    );
+    expect(retrieveRagChunks("how to report a breakdown").map((c) => c.id)).toContain(
+      "breakdown-reporting"
+    );
+
+    const whatsUpRes = await runChatAgent({
+      message: "so whats up",
+      language: "en",
+      role: "GUEST",
+    });
+    expect(whatsUpRes.route).toBe("rag_tools");
+    expect(whatsUpRes.reply.toLowerCase()).not.toContain("bkash");
+    expect(whatsUpRes.reply.toLowerCase()).not.toContain("report a facility breakdown");
+    expect(whatsUpRes.reply).toMatch(/doing great|help with voltops/i);
+
+    const howAreYouRes = await runChatAgent({
+      message: "how are you",
+      language: "en",
+      history: [
+        { role: "user", content: "How do I report a breakdown?" },
+        { role: "assistant", content: "Open New Service Request in the Customer Portal." },
+      ],
+      role: "GUEST",
+    });
+    expect(howAreYouRes.reply.toLowerCase()).not.toContain("breakdown");
+    expect(howAreYouRes.reply).toMatch(/doing great|help with voltops/i);
+
+    const whatRes = await runChatAgent({
+      message: "what",
+      language: "en",
+      role: "GUEST",
+    });
+    expect(whatRes.reply.toLowerCase()).not.toContain("bkash");
+    expect(whatRes.reply.toLowerCase()).not.toContain("breakdown");
+    expect(whatRes.reply.toLowerCase()).not.toContain("40-minute");
+
+    const banglaGreetingRes = await runChatAgent({
+      message: "কেমন আছেন",
+      language: "en",
+      role: "GUEST",
+    });
+    expect(banglaGreetingRes.reply).toContain("ভালো আছি");
+    expect(banglaGreetingRes.reply.toLowerCase()).not.toContain("bkash");
   });
 });
