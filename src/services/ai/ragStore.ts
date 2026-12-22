@@ -231,7 +231,7 @@ export function isCasualGreetingOrSmallTalk(query: string): boolean {
 }
 
 const EXPLICIT_TRADE_REGEX =
-  /\b(trade|trades|category|categories|electrical|hvac|cctv|plumbing|it|network|maintenance|service|services)\b/i;
+  /\b(trade|trades|category|categories|electrical|hvac|cctv|plumbing|it|network|maintenance|service|services)\b|(?:ট্রেড|ক্যাটাগরি|সার্ভিস|ইলেকট্রিক্যাল|এসি|প্লাম্বিং|সিসিটিভি)/i;
 
 export function retrieveRagChunks(query: string, topK = 3): RagChunk[] {
   if (isCasualGreetingOrSmallTalk(query)) return [];
