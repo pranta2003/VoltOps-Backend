@@ -1,8 +1,11 @@
 import { Request, Response, NextFunction } from "express";
 import {
+  AuditCategory,
+  AuditSeverity,
   LeaveRequestStatus,
   Role,
   TechnicianStatus,
+  TechnicianVerificationStatus,
   VerificationStatus,
   WorkOrderStatus,
 } from "@prisma/client";
@@ -646,6 +649,215 @@ export async function updateTechnicianPassport(
     });
 
     return res.json({ technician: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+function resolveVerificationDecision(
+  rawBody: Record<string, unknown>
+): "VERIFIED" | "REJECTED" | null {
+  const rawStatus =
+    typeof rawBody.status === "string"
+      ? rawBody.status.trim().toUpperCase()
+      : typeof rawBody.action === "string"
+        ? rawBody.action.trim().toUpperCase()
+        : null;
+
+  if (
+    rawStatus === "VERIFIED" ||
+    rawStatus === "APPROVED" ||
+    rawStatus === "APPROVE" ||
+    rawStatus === "VERIFY"
+  ) {
+    return "VERIFIED";
+  }
+  if (rawStatus === "REJECTED" || rawStatus === "REJECT") {
+    return "REJECTED";
+  }
+  if (typeof rawBody.verified === "boolean") {
+    return rawBody.verified ? "VERIFIED" : "REJECTED";
+  }
+  return null;
+}
+
+function findExpiredCredentialDate(profile: {
+  licenseExpiryDate?: Date | string | null;
+  certifications?: Array<{ expiryDate?: Date | string | null }>;
+}): Date | null {
+  const now = Date.now();
+  if (profile.licenseExpiryDate) {
+    const d = new Date(profile.licenseExpiryDate);
+    if (!Number.isNaN(d.getTime()) && d.getTime() < now) {
+      return d;
+    }
+    return null;
+  }
+
+  const certs = Array.isArray(profile.certifications)
+    ? profile.certifications
+    : [];
+  if (certs.length === 0) return null;
+
+  const parsedDates = certs
+    .map((c) => (c.expiryDate ? new Date(c.expiryDate) : null))
+    .filter((d): d is Date => Boolean(d && !Number.isNaN(d.getTime())));
+
+  if (
+    parsedDates.length > 0 &&
+    parsedDates.every((d) => d.getTime() < now)
+  ) {
+    return parsedDates[0];
+  }
+
+  return null;
+}
+
+// ----------------------------------------------------------------------------
+// PATCH /api/technicians/:id/verify (ADMIN)
+// ----------------------------------------------------------------------------
+export async function verifyTechnicianCredentials(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const { id } = req.params;
+    const rawBody =
+      req.body && typeof req.body === "object"
+        ? (req.body as Record<string, unknown>)
+        : {};
+
+    const targetStatus = resolveVerificationDecision(rawBody);
+    if (!targetStatus) {
+      const msg =
+        "Invalid verification decision. Provide status ('VERIFIED' | 'REJECTED'), action ('APPROVE' | 'REJECT'), or verified (boolean).";
+      return res.status(400).json({ error: msg, message: msg });
+    }
+
+    const rawNote =
+      rawBody.notes ??
+      rawBody.auditNote ??
+      rawBody.note ??
+      rawBody.verificationNotes ??
+      rawBody.reason;
+    const note =
+      typeof rawNote === "string" ? rawNote.trim().slice(0, 1000) || null : null;
+
+    const existing = await prisma.technicianProfile.findUnique({
+      where: { id },
+      include: {
+        user: { select: { id: true, name: true, email: true, role: true, isActive: true } },
+        certifications: { include: { certification: true } },
+      },
+    });
+
+    if (!existing) {
+      const msg = "Technician profile not found.";
+      return res.status(404).json({ error: msg, message: msg });
+    }
+
+    if (targetStatus === "VERIFIED") {
+      const expiredDate = findExpiredCredentialDate(existing);
+      if (expiredDate) {
+        const dateLabel = expiredDate.toISOString().slice(0, 10);
+        const msg = `Cannot approve expired credential (expired on ${dateLabel}). Renew the license or certification before verifying.`;
+        return res.status(400).json({ error: msg, message: msg });
+      }
+    }
+
+    const actorId = req.user!.userId;
+    const now = new Date();
+    const prismaVerificationStatus =
+      targetStatus === "VERIFIED"
+        ? VerificationStatus.VERIFIED
+        : VerificationStatus.REJECTED;
+    const techVerStatus =
+      targetStatus === "VERIFIED"
+        ? TechnicianVerificationStatus.VERIFIED
+        : TechnicianVerificationStatus.REJECTED;
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const updatedProfile = await tx.technicianProfile.update({
+        where: { id: existing.id },
+        data: {
+          verificationStatus: prismaVerificationStatus,
+          verifiedAt: now,
+          verifiedBy: actorId,
+          verificationNotes: note,
+        },
+        include: {
+          user: {
+            select: { id: true, name: true, email: true, role: true, isActive: true },
+          },
+          skills: { include: { skill: true } },
+          certifications: { include: { certification: true } },
+        },
+      });
+
+      if (typeof (tx as any).technicianVerification?.updateMany === "function") {
+        await (tx as any).technicianVerification.updateMany({
+          where: { technicianId: existing.id },
+          data: {
+            status: techVerStatus,
+            verifiedByUserId: actorId,
+            verifiedAt: now,
+            notes: note,
+          },
+        });
+      }
+
+      const actor = await tx.user.findUnique({
+        where: { id: actorId },
+        select: { name: true, email: true },
+      });
+      const actorName =
+        actor?.name?.trim() || actor?.email || req.user!.email || "Admin";
+      const techName =
+        existing.user?.name?.trim() || existing.employeeId || existing.id;
+
+      await tx.auditLog.create({
+        data: {
+          actorId,
+          actorName,
+          actorRole: req.user!.role as Role,
+          category: AuditCategory.VERIFICATION,
+          action:
+            targetStatus === "VERIFIED"
+              ? "TECHNICIAN_VERIFICATION_VERIFIED"
+              : "TECHNICIAN_VERIFICATION_REJECTED",
+          targetEntity: techName,
+          targetId: existing.id,
+          severity:
+            targetStatus === "VERIFIED"
+              ? AuditSeverity.INFO
+              : AuditSeverity.WARNING,
+          details: note
+            ? `${actorName} ${targetStatus === "VERIFIED" ? "approved" : "rejected"} credential for ${techName}: ${note}`
+            : `${actorName} ${targetStatus === "VERIFIED" ? "approved" : "rejected"} credential for ${techName}`,
+        },
+      });
+
+      return updatedProfile;
+    });
+
+    if (existing.userId) {
+      await createNotificationIfNotSelf(prisma, {
+        recipientId: existing.userId,
+        actorId,
+        type: "VERIFICATION_STATUS_CHANGED",
+        title: `Credential Verification ${targetStatus === "VERIFIED" ? "Approved" : "Rejected"}`,
+        message: note
+          ? `Your credential verification status is now ${targetStatus}: ${note}`
+          : `Your credential verification status is now ${targetStatus}.`,
+        link: "/technician",
+      }).catch(() => {});
+    }
+
+    return res.status(200).json({
+      technician: updated,
+      profile: updated,
+    });
   } catch (err) {
     next(err);
   }

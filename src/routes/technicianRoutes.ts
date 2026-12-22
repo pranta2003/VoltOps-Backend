@@ -5,6 +5,7 @@ import {
   updateMyTechnicianStatus,
   createTechnicianPassport,
   updateTechnicianPassport,
+  verifyTechnicianCredentials,
 } from "../controllers/technicianController";
 import { requireAuth } from "../middleware/auth";
 import { authorize } from "../middleware/authorize";
@@ -15,6 +16,7 @@ const router = Router();
 router.get("/", requireAuth, authorize("ADMIN", "DISPATCHER"), listTechnicians);
 router.post("/", requireAuth, authorize("ADMIN", "DISPATCHER"), createTechnicianPassport);
 router.patch("/:id/passport", requireAuth, authorize("ADMIN", "DISPATCHER"), updateTechnicianPassport);
+router.patch("/:id/verify", requireAuth, authorize("ADMIN"), verifyTechnicianCredentials);
 
 // A technician can only ever see or toggle their OWN profile through these routes.
 router.get("/me", requireAuth, authorize("TECHNICIAN"), getMyTechnicianProfile);
