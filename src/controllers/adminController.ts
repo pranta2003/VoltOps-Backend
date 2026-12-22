@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
+import { createNotificationIfNotSelf } from "../services/notificationService";
 
 const updateUserRoleSchema = z
   .object({
@@ -243,6 +244,7 @@ export async function reviewVerification(
     const result = await prisma.$transaction(async (tx) => {
       const existing = await tx.technicianVerification.findUnique({
         where: { id },
+        include: { technician: { select: { userId: true } } },
       });
 
       if (!existing) {
@@ -294,11 +296,27 @@ export async function reviewVerification(
         },
       });
 
-      return { verification: updatedVerification } as const;
+      return {
+        verification: updatedVerification,
+        technicianUserId: existing.technician?.userId ?? null,
+      } as const;
     });
 
     if ("errorStatus" in result && typeof result.errorStatus === "number") {
       return res.status(result.errorStatus).json({ error: result.error });
+    }
+
+    if (result.technicianUserId) {
+      await createNotificationIfNotSelf(prisma, {
+        recipientId: result.technicianUserId,
+        actorId,
+        type: "VERIFICATION_STATUS_CHANGED",
+        title: `Verification ${status === "VERIFIED" ? "Approved" : "Rejected"}`,
+        message: notes
+          ? `Your credential verification status is now ${status}: ${notes}`
+          : `Your credential verification status is now ${status}.`,
+        link: "/technician",
+      }).catch(() => {});
     }
 
     return res.status(200).json({ verification: result.verification });
