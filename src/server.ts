@@ -14,8 +14,26 @@ const httpServer = http.createServer(app); // needed so both Express AND Socket.
 const io = initSocket(httpServer);
 
 httpServer.listen(PORT, "0.0.0.0", () => {
+  const aiConfigured = Boolean(
+    process.env.GEMINI_API_KEY?.trim() ||
+      process.env.GOOGLE_API_KEY?.trim() ||
+      process.env.FALLBACK_AI_API_KEY?.trim()
+  );
   console.log(`VoltOps API running at http://0.0.0.0:${PORT}`);
   console.log(`Health check:      http://0.0.0.0:${PORT}/api/health`);
+  console.log(
+    JSON.stringify({
+      event: "server_startup",
+      port: PORT,
+      aiConfigured,
+      geminiModel: process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash",
+      fallbackConfigured: Boolean(
+        process.env.FALLBACK_AI_BASE_URL?.trim() &&
+          process.env.FALLBACK_AI_API_KEY?.trim() &&
+          process.env.FALLBACK_AI_MODEL?.trim()
+      ),
+    })
+  );
 });
 
 let isShuttingDown = false;

@@ -1,7 +1,12 @@
 import { randomUUID } from "crypto";
 import { AgentRole } from "./rbac";
 
-export type ChatRouteType = "cache" | "rag_tools" | "gemini_agent" | "guardrail_blocked";
+export type ChatRouteType =
+  | "cache"
+  | "rag_tools"
+  | "gemini_agent"
+  | "fallback_agent"
+  | "guardrail_blocked";
 
 export interface ChatTraceRecord {
   traceId: string;
@@ -51,8 +56,19 @@ export function getChatMetrics() {
     return acc;
   }, {});
 
+  const geminiConfigured = Boolean(
+    process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim()
+  );
+  const fallbackConfigured = Boolean(
+    process.env.FALLBACK_AI_BASE_URL?.trim() &&
+      process.env.FALLBACK_AI_API_KEY?.trim() &&
+      process.env.FALLBACK_AI_MODEL?.trim()
+  );
+
   return {
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    aiConfigured: geminiConfigured || fallbackConfigured || Boolean(process.env.FALLBACK_AI_API_KEY?.trim()),
+    geminiConfigured,
+    fallbackConfigured,
     totalRequests,
     cacheHits,
     cacheHitRate: totalRequests > 0 ? Number((cacheHits / totalRequests).toFixed(3)) : 0,

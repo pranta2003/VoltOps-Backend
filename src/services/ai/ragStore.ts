@@ -168,6 +168,41 @@ const KNOWLEDGE_BASE: RagChunk[] = [
       "২. সংশ্লিষ্ট সার্ভিস ক্যাটাগরি, প্রায়োরিটি ও লোকেশন নির্বাচন করুন।\n" +
       "৩. ডিসপ্যাচার আপনার কভারেজ/SLA যাচাই করে ওয়ার্ক অর্ডার তৈরি করবেন এবং সার্টিফায়েড টেকনিশিয়ান পাঠাবেন।",
   },
+  {
+    id: "billing-and-operations",
+    title: "Billing, Payments, Passports, Leave & Reports",
+    keywords: [
+      "billing",
+      "invoice",
+      "payment",
+      "payments",
+      "bkash",
+      "nagad",
+      "rocket",
+      "sslcommerz",
+      "extra parts",
+      "parts",
+      "passport",
+      "leave",
+      "attachment",
+      "pdf",
+      "report",
+      "reports",
+      "পেমেন্ট",
+      "বিকাশ",
+      "নগদ",
+      "রকেট",
+      "বিল",
+      "রিপোর্ট",
+      "ছুটি",
+    ],
+    content:
+      "VoltOps handles extra-parts billing and invoice payments via bKash, Nagad, Rocket, and SSLCommerz. " +
+      "It also supports verified Technician Passports, leave requests with PDF/image attachments, and role-based operational reports across Customer, Technician, Dispatcher, and Admin portals.",
+    contentBn:
+      "VoltOps-এ অতিরিক্ত পার্টস বিলিং এবং ইনভয়েস পেমেন্ট bKash, Nagad, Rocket ও SSLCommerz-এর মাধ্যমে সম্পন্ন হয়। " +
+      "এছাড়া টেকনিশিয়ান পাসপোর্ট, PDF/ইমেজ সংযুক্তিসহ ছুটির আবেদন এবং ভূমিকাভিত্তিক রিপোর্ট সুবিধা রয়েছে।",
+  },
 ];
 
 function tokenize(text: string): string[] {
