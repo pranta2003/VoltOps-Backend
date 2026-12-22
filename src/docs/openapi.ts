@@ -29,10 +29,8 @@ export const openApiSpec = {
       HealthResponse: {
         type: "object",
         properties: {
-          status: { type: "string", enum: ["ok", "degraded"] },
-          database: { type: "string", enum: ["connected", "disconnected"] },
-          uptimeSeconds: { type: "integer" },
-          environment: { type: "string" },
+          status: { type: "string", enum: ["ok"] },
+          uptime: { type: "number" },
           timestamp: { type: "string", format: "date-time" },
         },
       },
@@ -71,18 +69,10 @@ export const openApiSpec = {
       get: {
         tags: ["Health"],
         summary: "[PUBLIC] Health check",
-        description: "Checks API uptime and PostgreSQL connectivity.",
+        description: "Fast, zero-dependency health check returning API uptime and timestamp.",
         responses: {
           "200": {
-            description: "Service and database are healthy",
-            content: {
-              "application/json": {
-                schema: { $ref: "#/components/schemas/HealthResponse" },
-              },
-            },
-          },
-          "503": {
-            description: "Service is degraded (database unreachable)",
+            description: "Service is healthy",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/HealthResponse" },
