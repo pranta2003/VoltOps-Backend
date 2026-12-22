@@ -17,5 +17,6 @@ router.post(
 );
 router.get("/", requireAuth, authorize("ADMIN"), listStaffReports);
 router.patch("/:id/action", requireAuth, authorize("ADMIN"), actionStaffReport);
+router.patch("/:id", requireAuth, authorize("ADMIN"), actionStaffReport);
 
 export default router;

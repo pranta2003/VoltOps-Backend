@@ -21,11 +21,55 @@ const ALLOWED_ATTACHMENT_MIMES = [
   "image/jpg",
 ];
 
+const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function parseCalendarDate(val: unknown): Date | undefined {
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return undefined;
+    return new Date(
+      Date.UTC(val.getUTCFullYear(), val.getUTCMonth(), val.getUTCDate(), 0, 0, 0, 0)
+    );
+  }
+  if (typeof val !== "string") return undefined;
+  const trimmed = val.trim();
+  const m = trimmed.match(DATE_ONLY_REGEX);
+  if (m) {
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const dt = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+    if (
+      dt.getUTCFullYear() === year &&
+      dt.getUTCMonth() === month - 1 &&
+      dt.getUTCDate() === day
+    ) {
+      return dt;
+    }
+    return undefined;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return undefined;
+  return new Date(
+    Date.UTC(
+      parsed.getUTCFullYear(),
+      parsed.getUTCMonth(),
+      parsed.getUTCDate(),
+      0,
+      0,
+      0,
+      0
+    )
+  );
+}
+
 export const createLeaveRequestSchema = z
   .object({
-    leaveType: z.enum(["ANNUAL", "MEDICAL", "EMERGENCY"]).optional().default("ANNUAL"),
-    startDate: z.coerce.date(),
-    endDate: z.coerce.date(),
+    leaveType: z
+      .enum(["ANNUAL", "MEDICAL", "CASUAL", "EMERGENCY"])
+      .optional()
+      .default("ANNUAL"),
+    startDate: z.preprocess(parseCalendarDate, z.date()),
+    endDate: z.preprocess(parseCalendarDate, z.date()),
     reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(1000),
     attachmentName: z.string().trim().max(255).optional(),
     attachmentMimeType: z
@@ -83,20 +127,58 @@ export async function createLeaveRequest(
       return res.status(404).json({ error: "Technician profile not found." });
     }
 
+    const startOfRequest = new Date(
+      Date.UTC(
+        startDate.getUTCFullYear(),
+        startDate.getUTCMonth(),
+        startDate.getUTCDate(),
+        0,
+        0,
+        0,
+        0
+      )
+    );
+    const endOfRequest = new Date(
+      Date.UTC(
+        endDate.getUTCFullYear(),
+        endDate.getUTCMonth(),
+        endDate.getUTCDate(),
+        23,
+        59,
+        59,
+        999
+      )
+    );
+
     const overlapping = await prisma.leaveRequest.findFirst({
       where: {
         technicianId: profile.id,
         status: {
           in: [LeaveRequestStatus.PENDING, LeaveRequestStatus.APPROVED],
         },
-        startDate: { lte: endDate },
-        endDate: { gte: startDate },
+        startDate: { lte: endOfRequest },
+        endDate: { gte: startOfRequest },
       },
+      orderBy: { startDate: "asc" },
     });
 
     if (overlapping) {
+      const overlapStatus =
+        overlapping.status === LeaveRequestStatus.APPROVED
+          ? "an approved"
+          : overlapping.status === LeaveRequestStatus.PENDING
+            ? "a pending"
+            : "a pending or approved";
+      const overlapStart = overlapping.startDate
+        ? new Date(overlapping.startDate).toISOString().slice(0, 10)
+        : startDate.toISOString().slice(0, 10);
+      const overlapEnd = overlapping.endDate
+        ? new Date(overlapping.endDate).toISOString().slice(0, 10)
+        : endDate.toISOString().slice(0, 10);
+      const msg = `You already have ${overlapStatus} leave overlapping ${overlapStart} to ${overlapEnd}.`;
       return res.status(409).json({
-        error: "You already have a pending or approved leave request overlapping these dates.",
+        error: msg,
+        message: msg,
       });
     }
 
@@ -278,19 +360,28 @@ export async function reviewLeaveRequest(
         select: { name: true },
       });
 
+      const techUser = existing.technician?.userId
+        ? await tx.user.findUnique({
+            where: { id: existing.technician.userId },
+            select: { name: true },
+          })
+        : null;
+      const actorName = actor?.name?.trim() || req.user!.email || "Reviewer";
+      const techName = techUser?.name?.trim() || "LeaveRequest";
+
       await tx.auditLog.create({
         data: {
           actorId: reviewerId,
-          actorName: actor?.name ?? req.user!.email,
+          actorName,
           actorRole: req.user!.role as Role,
           category: AuditCategory.ACCOUNT,
           action: `LEAVE_REQUEST_${status}`,
-          targetEntity: "LeaveRequest",
+          targetEntity: techName,
           targetId: id,
           severity: AuditSeverity.INFO,
           details: reviewNotes
-            ? `Leave request ${status.toLowerCase()}: ${reviewNotes}`
-            : `Leave request ${status.toLowerCase()}`,
+            ? `${actorName} ${status.toLowerCase()} leave request for ${techName}: ${reviewNotes}`
+            : `${actorName} ${status.toLowerCase()} leave request for ${techName}`,
         },
       });
 
