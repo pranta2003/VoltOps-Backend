@@ -148,7 +148,7 @@ const KNOWLEDGE_BASE: RagChunk[] = [
       "breakdown",
       "request",
       "submit",
-      "how",
+      "how to report",
       "work order",
       "dispatch",
       "emergency",
@@ -208,18 +208,40 @@ const KNOWLEDGE_BASE: RagChunk[] = [
 function tokenize(text: string): string[] {
   return text
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+    .replace(/(\d),(\d)/g, "$1$2")
+    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, " ")
     .split(/\s+/)
     .filter((t) => t.length > 1);
+}
+
+const GREETING_PREFIX =
+  "(?:hi|hello|hey|yo|sup|assalamu\\s*alaikum|assalamualaikum|salam|good\\s+(?:morning|afternoon|evening)|bhai|apu|হ্যালো|হাই|সালাম|আসসালামু\\s*আলাইকুম)";
+const SMALL_TALK_PHRASE =
+  "(?:(?:so\\s+)?(?:what'?s\\s+up|whats\\s+up|wassup|whassup)|how\\s+(?:are\\s+(?:you|u)|r\\s+u|is\\s+it\\s+going|'s\\s+it\\s+going|(?:are\\s+)?(?:you|u)\\s+doing|do\\s+you\\s+do)|hows\\s+it\\s+going|kemon\\s+(?:achen|acho|aso)|ki\\s+obostha|কেমন\\s+(?:আছেন|আছো|আছ)|ক[িী]\\s+অবস্থা)";
+
+const CASUAL_GREETING_OR_SMALL_TALK_REGEX = new RegExp(
+  `^(?:${GREETING_PREFIX}(?:\\s+there)?(?:[\\s,!.]*${SMALL_TALK_PHRASE})?|${SMALL_TALK_PHRASE})[\\s?!.,]*$`,
+  "i"
+);
+
+export function isCasualGreetingOrSmallTalk(query: string): boolean {
+  const trimmed = query.trim();
+  if (!trimmed) return false;
+  return CASUAL_GREETING_OR_SMALL_TALK_REGEX.test(trimmed);
 }
 
 const EXPLICIT_TRADE_REGEX =
   /\b(trade|trades|category|categories|electrical|hvac|cctv|plumbing|it|network|maintenance|service|services)\b/i;
 
 export function retrieveRagChunks(query: string, topK = 3): RagChunk[] {
+  if (isCasualGreetingOrSmallTalk(query)) return [];
+
   const tokens = tokenize(query);
   if (tokens.length === 0) return [];
 
+  const normalizedQuery = query.toLowerCase();
+  const paddedQuery = ` ${normalizedQuery.replace(/[^\p{L}\p{M}\p{N}\s/-]/gu, " ").replace(/\s+/g, " ").trim()} `;
+  const queryTokenSet = new Set(tokens);
   const hasExplicitTradeKeyword = EXPLICIT_TRADE_REGEX.test(query);
 
   const scored = KNOWLEDGE_BASE.map((chunk) => {
@@ -228,15 +250,19 @@ export function retrieveRagChunks(query: string, topK = 3): RagChunk[] {
     }
 
     let score = 0;
-    const haystack = `${chunk.title} ${chunk.content} ${chunk.keywords.join(" ")}`.toLowerCase();
+    const haystackTokens = new Set(tokenize(`${chunk.title} ${chunk.content} ${chunk.keywords.join(" ")}`));
 
     for (const kw of chunk.keywords) {
-      if (query.toLowerCase().includes(kw)) {
+      const isCompound = kw.includes(" ") || kw.includes("-") || kw.includes("/");
+      const matched = isCompound
+        ? paddedQuery.includes(` ${kw} `)
+        : queryTokenSet.has(kw);
+      if (matched) {
         score += 4;
       }
     }
     for (const token of tokens) {
-      if (haystack.includes(token)) {
+      if (haystackTokens.has(token)) {
         score += 1.5;
       }
     }
