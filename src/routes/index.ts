@@ -13,6 +13,7 @@ import notificationRoutes from "./notificationRoutes";
 import reportRoutes from "./reportRoutes";
 import { invoiceRoutes, paymentRoutes } from "./billingRoutes";
 import chatRoutes from "./chatRoutes";
+import messageRoutes from "./messageRoutes";
 
 const router = Router();
 
@@ -32,5 +33,6 @@ router.use("/reports", reportRoutes);
 router.use("/invoices", invoiceRoutes);
 router.use("/payments", paymentRoutes);
 router.use("/chat", chatRoutes);
+router.use("/messages", messageRoutes);
 
 export default router;

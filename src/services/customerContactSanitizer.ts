@@ -43,19 +43,32 @@ export function computeInitials(name?: string | null): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
+export function stripLaborSuffix(text?: string | null): string | null {
+  if (text === null || text === undefined) return null;
+  return String(text).replace(/\s*\[Labor:[^\]]*\]/gi, "").trim();
+}
+
 export function sanitizeTechnicianForCustomer(
   tech: any,
-  fallbackTrade?: string | null
+  fallbackTrade?: string | null,
+  workOrderStatus?: string | null
 ): SanitizedCustomerTechnician | null {
   if (!tech) return null;
   const name = tech.user?.name || tech.name || "Assigned Technician";
   const trade = tech.department || fallbackTrade || null;
+  const isTerminalWorkOrder =
+    workOrderStatus === "COMPLETED" || workOrderStatus === "CANCELLED";
+  const normalizedStatus =
+    isTerminalWorkOrder &&
+    (tech.status === "ON_JOB" || tech.status === "TRAVELLING")
+      ? "AVAILABLE"
+      : (tech.status ?? null);
 
   return {
     id: tech.id,
     name,
     trade,
-    status: tech.status ?? null,
+    status: normalizedStatus,
     initials: computeInitials(name),
     department: tech.department ?? fallbackTrade ?? null,
     designation: tech.designation ?? null,
@@ -128,18 +141,73 @@ export function buildDispatcherContact(
 
 export function formatWorkOrderForCustomer(
   workOrder: any,
-  dispatcherMap: Map<string, { id: string; name: string; email: string }>
+  dispatcherMap: Map<string, { id: string; name: string; email: string }>,
+  fallbackRequestCode?: string | null
 ) {
   if (!workOrder) return workOrder;
+
+  const dispatcher = buildDispatcherContact(
+    workOrder.assignedByDispatcherId,
+    dispatcherMap
+  );
+  const approver = workOrder.dispatcherSignedOffBy
+    ? dispatcherMap.get(workOrder.dispatcherSignedOffBy)
+    : undefined;
+  const approvedAt = workOrder.dispatcherSignedOffAt ?? null;
+  const approvedByName = workOrder.dispatcherSignedOff
+    ? approver?.name || dispatcher.name
+    : null;
+
+  const extraPartsCost = Number(workOrder.extraPartsCost ?? 0);
+  const extraPartsDescription = workOrder.extraPartsDescription ?? null;
+  const dispatcherNote = workOrder.dispatcherNote ?? null;
+
+  const cr = workOrder.completionReport;
+  const cleanedDiagnosticFindings = stripLaborSuffix(cr?.diagnosticFindings);
+  const cleanedWorkPerformed = stripLaborSuffix(cr?.workPerformed);
+  const completionNotes =
+    cleanedWorkPerformed || cleanedDiagnosticFindings || null;
+  const resolvedMaterials =
+    cr?.materialsUsed ?? extraPartsDescription ?? null;
+
+  const formattedCompletionReport = cr
+    ? {
+        ...cr,
+        diagnosticFindings: cleanedDiagnosticFindings,
+        workPerformed: cleanedWorkPerformed,
+        completionNotes,
+        materialsUsed: resolvedMaterials,
+        partsUsed: resolvedMaterials,
+        extraPartsCost,
+        extraPartsDescription,
+        dispatcherNote,
+        approvedAt,
+        approvedByName,
+      }
+    : null;
+
+  const workOrderCode = workOrder.orderNumber ?? null;
+  const requestCode =
+    workOrder.serviceRequest?.trackingNumber ?? fallbackRequestCode ?? null;
+
   return {
     ...workOrder,
+    workOrderCode,
+    requestCode,
+    completionNotes,
+    materialsUsed: resolvedMaterials,
+    partsUsed: resolvedMaterials,
+    extraPartsCost,
+    extraPartsDescription,
+    dispatcherNote,
+    approvedAt,
+    approvedByName,
+    completionReport: formattedCompletionReport,
     assignedTechnician: sanitizeTechnicianForCustomer(
       workOrder.assignedTechnician,
-      workOrder.category
+      workOrder.category,
+      workOrder.status
     ),
-    dispatcher: buildDispatcherContact(
-      workOrder.assignedByDispatcherId,
-      dispatcherMap
-    ),
+    dispatcher,
   };
 }
