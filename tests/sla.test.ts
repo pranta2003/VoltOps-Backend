@@ -4,7 +4,7 @@ import { computeSlaDeadline, evaluateArrivalSla } from "../src/services/slaServi
 describe("Track B — Server-Side SLA Engine", () => {
   const baseStart = new Date("2026-12-04T10:00:00.000Z");
 
-  it("returns null deadline for PLAN_A", () => {
+  it("returns null deadline for PLAN_A (Pay-As-You-Go)", () => {
     const deadline = computeSlaDeadline({
       planCode: "PLAN_A",
       slaStartAt: baseStart,
@@ -12,20 +12,20 @@ describe("Track B — Server-Side SLA Engine", () => {
     expect(deadline).toBeNull();
   });
 
-  it("computes +40 minutes deadline for PLAN_B", () => {
+  it("returns null deadline for PLAN_B (Office Care AMC scheduled window)", () => {
     const deadline = computeSlaDeadline({
       planCode: "PLAN_B",
       slaStartAt: baseStart,
     });
-    expect(deadline?.toISOString()).toBe("2026-12-04T10:40:00.000Z");
+    expect(deadline).toBeNull();
   });
 
-  it("computes +20 minutes deadline for PLAN_C", () => {
+  it("computes +40 minutes ceiling deadline for PLAN_C (30–40 min Priority SLA)", () => {
     const deadline = computeSlaDeadline({
       planCode: "PLAN_C",
       slaStartAt: baseStart,
     });
-    expect(deadline?.toISOString()).toBe("2026-12-04T10:20:00.000Z");
+    expect(deadline?.toISOString()).toBe("2026-12-04T10:40:00.000Z");
   });
 
   it("uses customArrivalSlaMinutes for PLAN_D and returns null if undefined", () => {

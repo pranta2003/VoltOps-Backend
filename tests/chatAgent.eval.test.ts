@@ -37,7 +37,7 @@ describe("VoltOps AI Support Agent Evals", () => {
     }
   });
 
-  it("RAG accuracy eval: returns accurate Plan B/C pricing and 40m/20m physical arrival SLA", async () => {
+  it("RAG accuracy eval: returns accurate Hybrid Pricing (PLAN_A/B/C) and 30–40 min Priority SLA", async () => {
     const res = await runChatAgent({
       message: "What is the price and arrival SLA for Plan B and Plan C?",
       language: "en",
@@ -45,11 +45,41 @@ describe("VoltOps AI Support Agent Evals", () => {
     });
 
     expect(res.route).not.toBe("guardrail_blocked");
-    expect(res.reply).toContain("2,500");
-    expect(res.reply).toContain("40-minute");
-    expect(res.reply).toContain("4,000");
-    expect(res.reply).toContain("20-minute");
+    expect(res.reply).toContain("3,500");
+    expect(res.reply).toContain("8,000");
+    expect(res.reply).toContain("30–40 min");
+    expect(res.reply).toContain("Pay-As-You-Go");
     expect(res.toolsUsed).toEqual([]);
+  });
+
+  it("RAG bilingual eval: explains Pay-As-You-Go and 3-pillar Fair Billing Policy in EN and BN", async () => {
+    const enFair = await runChatAgent({
+      message: "Explain the Fair Billing Policy, flat-rate price book, and 7-day rework warranty",
+      language: "en",
+      role: "GUEST",
+    });
+    expect(enFair.reply).toContain("Flat-Rate Price Book");
+    expect(enFair.reply).toContain("350");
+    expect(enFair.reply).toContain("7-Day Free Rework");
+    expect(enFair.reply).toContain("Pay-As-You-Go");
+
+    const bnFair = await runChatAgent({
+      message: "ফেয়ার বিলিং পলিসি ও ফ্ল্যাট রেট প্রাইস বুক কীভাবে কাজ করে?",
+      language: "bn",
+      role: "GUEST",
+    });
+    expect(bnFair.language).toBe("bn");
+    expect(bnFair.reply).toContain("৩৫০");
+    expect(bnFair.reply).toContain("৭ দিন");
+    expect(bnFair.reply).toContain("Pay-As-You-Go");
+
+    const bnPayg = await runChatAgent({
+      message: "আমার অফিসে মাসে একবার মেরামত লাগে, কোন প্ল্যান নেব?",
+      language: "bn",
+      role: "GUEST",
+    });
+    expect(bnPayg.reply).toContain("Pay-As-You-Go");
+    expect(bnPayg.reply).toContain("৳০");
   });
 
   it("RBAC isolation eval: Guest cannot invoke DB tools; Customer cannot invoke dispatcher queue tool", async () => {
@@ -100,8 +130,8 @@ describe("VoltOps AI Support Agent Evals", () => {
   it("Tool execution eval: logged-in customer gets live subscription & request data", async () => {
     vi.spyOn(prisma.customerProfile, "findUnique").mockResolvedValue({ id: "cp-1" } as never);
     vi.spyOn(prisma.customerSubscription, "findFirst").mockResolvedValue({
-      plan: { code: "PLAN_C", name: "24/7 Priority", arrivalSlaMinutes: 20 },
-      visitAllowance: { includedVisits: 30, remainingVisits: 26 },
+      plan: { code: "PLAN_C", name: "24/7 Priority SLA", arrivalSlaMinutes: 40 },
+      visitAllowance: { includedVisits: 8, remainingVisits: 6 },
       customArrivalSlaMinutes: null,
       renewalDate: new Date("2027-01-01T00:00:00Z"),
     } as never);
@@ -409,7 +439,7 @@ describe("VoltOps AI Support Agent Evals", () => {
       language: "en",
       role: "GUEST",
     });
-    expect(turn1.reply).toContain("4,000");
+    expect(turn1.reply).toContain("8,000");
 
     const turn2Bn = await runChatAgent({
       message: "বিস্তারিত বলো",
@@ -422,7 +452,7 @@ describe("VoltOps AI Support Agent Evals", () => {
     });
     expect(turn2Bn.language).toBe("bn");
     expect(turn2Bn.cached).toBe(false);
-    expect(turn2Bn.reply).toContain("২০-মিনিট");
+    expect(turn2Bn.reply).toContain("৩০–৪০ মিনিট");
     expect(turn2Bn.reply).not.toContain("How can I help with VoltOps today?");
 
     const turn3En = await runChatAgent({
@@ -438,7 +468,7 @@ describe("VoltOps AI Support Agent Evals", () => {
     });
     expect(turn3En.language).toBe("en");
     expect(turn3En.cached).toBe(false);
-    expect(turn3En.reply).toContain("20-minute");
+    expect(turn3En.reply).toContain("30–40 min");
     expect(turn3En.reply).not.toContain("How can I help with VoltOps today?");
 
     // 2) Gemini path via /api/chat: en -> bn -> en passes full mixed-language history to Gemini
@@ -452,7 +482,7 @@ describe("VoltOps AI Support Agent Evals", () => {
               {
                 content: {
                   parts: [
-                    { text: "আগের আলোচনার Plan C-তে ২০ মিনিটের ফিজিক্যাল অ্যারাইভাল SLA আছে।" },
+                    { text: "আগের আলোচনার Plan C-তে ৩০–৪০ মিনিটের ইমার্জেন্সি ফিজিক্যাল অ্যারাইভাল SLA আছে।" },
                   ],
                 },
               },
@@ -467,7 +497,7 @@ describe("VoltOps AI Support Agent Evals", () => {
             candidates: [
               {
                 content: {
-                  parts: [{ text: "Yes, Plan C includes 30 visits per month at ৳4,000." }],
+                  parts: [{ text: "Yes, Plan C includes 8 visits per cycle at ৳8,000/month (+5% VAT)." }],
                 },
               },
             ],
@@ -484,7 +514,7 @@ describe("VoltOps AI Support Agent Evals", () => {
         lang: "bn",
         history: [
           { role: "user", content: "Tell me about Plan C" },
-          { role: "assistant", content: "Plan C costs ৳4,000/month with 30 visits." },
+          { role: "assistant", content: "Plan C costs ৳8,000/month with 8 visits." },
         ],
       });
     expect(resBn.status).toBe(200);
@@ -503,14 +533,14 @@ describe("VoltOps AI Support Agent Evals", () => {
         lang: "en",
         history: [
           { role: "user", content: "Tell me about Plan C" },
-          { role: "assistant", content: "Plan C costs ৳4,000/month with 30 visits." },
+          { role: "assistant", content: "Plan C costs ৳8,000/month with 8 visits." },
           { role: "user", content: "এটার SLA কত?" },
           { role: "assistant", content: resBn.body.reply },
         ],
       });
     expect(resEn.status).toBe(200);
     expect(resEn.body.language).toBe("en");
-    expect(resEn.body.reply).toContain("30 visits");
+    expect(resEn.body.reply).toContain("8 visits");
 
     const enBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
     expect(enBody.contents).toHaveLength(5);

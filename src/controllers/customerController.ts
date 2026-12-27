@@ -10,6 +10,12 @@ import {
 } from "@prisma/client";
 import { z } from "zod";
 import { canonicalTradeSchema } from "../constants/trades";
+import {
+  PLAN_BASE_PRICE_BY_CODE,
+  PlanCode,
+  getPlanSlaLabel,
+  resolvePlanTier,
+} from "../constants/pricingCatalog";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 import { getCache, setCache, deleteCache } from "../lib/redis";
 import { notifyUsersByRole } from "../services/notificationService";
@@ -86,11 +92,16 @@ export async function getCustomerSubscription(
     }
 
     const isPlanD = activeSub.plan.code === "PLAN_D";
-    const includedVisits =
-      activeSub.visitAllowance?.includedVisits ??
-      activeSub.customIncludedVisits ??
-      activeSub.plan.includedVisits ??
-      0;
+    const isPayAsYouGo = activeSub.plan.code === "PLAN_A";
+    const isUnlimited =
+      isPayAsYouGo || (isPlanD && activeSub.customIncludedVisits === null);
+
+    const includedVisits = isUnlimited
+      ? null
+      : activeSub.visitAllowance?.includedVisits ??
+        activeSub.customIncludedVisits ??
+        activeSub.plan.includedVisits ??
+        0;
 
     const serviceRequestCount = await prisma.serviceRequest.count({
       where: {
@@ -102,7 +113,10 @@ export async function getCustomerSubscription(
       activeSub.visitAllowance?.consumedVisits ?? 0,
       serviceRequestCount
     );
-    const remainingVisits = Math.max(0, includedVisits - consumedVisits);
+    const remainingVisits =
+      isUnlimited || includedVisits === null
+        ? null
+        : Math.max(0, includedVisits - consumedVisits);
 
     const payload = {
       customerId: customer.id,
@@ -127,6 +141,7 @@ export async function getCustomerSubscription(
               id: activeSub.visitAllowance.id,
               periodStart: activeSub.visitAllowance.periodStart,
               periodEnd: activeSub.visitAllowance.periodEnd,
+              isUnlimited,
               includedVisits,
               consumedVisits,
               remainingVisits,
@@ -313,7 +328,13 @@ export async function updateCustomerAsset(
   }
 }
 
-const ALLOWED_PAYMENT_METHODS = ["BKASH", "NAGAD", "SSLCOMMERZ", "CARD"] as const;
+const ALLOWED_PAYMENT_METHODS = [
+  "NONE",
+  "BKASH",
+  "NAGAD",
+  "SSLCOMMERZ",
+  "CARD",
+] as const;
 
 export const activateSubscriptionSchema = z.object({
   plan: z.string().min(1, "plan is required"),
@@ -324,92 +345,15 @@ export const activateSubscriptionSchema = z.object({
     .transform((v) => (v ? v.trim().toUpperCase() : undefined))
     .refine(
       (v) => !v || (ALLOWED_PAYMENT_METHODS as readonly string[]).includes(v),
-      "Unsupported paymentMethod. Supported: BKASH, NAGAD, SSLCOMMERZ, CARD."
+      "Unsupported paymentMethod. Supported: NONE, BKASH, NAGAD, SSLCOMMERZ, CARD."
     ),
   transactionId: z.string().optional(),
   facilityName: z.string().optional(),
   address: z.string().optional(),
 });
 
-interface PlanTierDef {
-  code: string;
-  name: string;
-  coverageWindow: string;
-  includedVisits: number;
-  arrivalSlaMinutes: number | null;
-  priceBdt: number;
-}
-
-const TIER_PLAN_A: PlanTierDef = {
-  code: "PLAN_A",
-  name: "Plan A — 8-Hour Daily",
-  coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
-  includedVisits: 15,
-  arrivalSlaMinutes: null,
-  priceBdt: 1200,
-};
-
-const TIER_PLAN_A_12HR: PlanTierDef = {
-  code: "PLAN_A",
-  name: "Plan A — 12-Hour Coverage",
-  coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
-  includedVisits: 20,
-  arrivalSlaMinutes: null,
-  priceBdt: 1800,
-};
-
-const TIER_PLAN_B: PlanTierDef = {
-  code: "PLAN_B",
-  name: "Plan B — 24/7 Standard",
-  coverageWindow: "24/7",
-  includedVisits: 25,
-  arrivalSlaMinutes: 40,
-  priceBdt: 2500,
-};
-
-const TIER_PLAN_C: PlanTierDef = {
-  code: "PLAN_C",
-  name: "Plan C — 24/7 Priority",
-  coverageWindow: "24/7",
-  includedVisits: 30,
-  arrivalSlaMinutes: 20,
-  priceBdt: 4000,
-};
-
-const TIER_PLAN_D: PlanTierDef = {
-  code: "PLAN_D",
-  name: "Plan D — Custom Coverage",
-  coverageWindow: "Custom",
-  includedVisits: 30,
-  arrivalSlaMinutes: null,
-  priceBdt: 6000,
-};
-
-const PLAN_TIER_MAP: Record<string, PlanTierDef> = {
-  "8hr": TIER_PLAN_A,
-  "8hr-daily": TIER_PLAN_A,
-  "8-hour-daily": TIER_PLAN_A,
-  "plan-a": TIER_PLAN_A,
-  plan_a: TIER_PLAN_A,
-  "12hr": TIER_PLAN_A_12HR,
-  "12hr-standard": TIER_PLAN_A_12HR,
-  "24hr": TIER_PLAN_B,
-  standard: TIER_PLAN_B,
-  "247-standard": TIER_PLAN_B,
-  "24-7-standard": TIER_PLAN_B,
-  "plan-b": TIER_PLAN_B,
-  plan_b: TIER_PLAN_B,
-  priority: TIER_PLAN_C,
-  "247-priority": TIER_PLAN_C,
-  "24-7-priority": TIER_PLAN_C,
-  "plan-c": TIER_PLAN_C,
-  plan_c: TIER_PLAN_C,
-  enterprise: TIER_PLAN_D,
-  custom: TIER_PLAN_D,
-  "custom-coverage": TIER_PLAN_D,
-  "plan-d": TIER_PLAN_D,
-  plan_d: TIER_PLAN_D,
-};
+const SUPPORTED_PLANS_HINT =
+  "PLAN_A (pay-as-you-go), PLAN_B (office-care), PLAN_C (priority-sla), PLAN_D (enterprise-custom)";
 
 const fallbackProcessedTrans = new Set<string>();
 
@@ -420,14 +364,24 @@ async function activateSubscriptionForUser(params: {
   facilityName?: string;
   address?: string;
   tranId?: string;
+  auditAction?: string;
+  auditDetails?: string;
 }) {
-  const { userId, plan, billingCycle, facilityName, address, tranId } = params;
-  const tierKey = plan.trim().toLowerCase();
-  const tierDef = PLAN_TIER_MAP[tierKey];
+  const {
+    userId,
+    plan,
+    billingCycle,
+    facilityName,
+    address,
+    tranId,
+    auditAction = "SSLCOMMERZ_SUBSCRIPTION_ACTIVATED",
+    auditDetails,
+  } = params;
+  const tierDef = resolvePlanTier(plan);
   if (!tierDef) {
     return {
       errorStatus: 400 as const,
-      errorMessage: `Unsupported plan '${plan}'. Supported plans: 8hr, 12hr, 24hr, standard, priority, enterprise, custom.`,
+      errorMessage: `Unsupported plan '${plan}'. Supported plans: ${SUPPORTED_PLANS_HINT}.`,
     };
   }
 
@@ -475,6 +429,12 @@ async function activateSubscriptionForUser(params: {
         coverageWindow: tierDef.coverageWindow,
         includedVisits: tierDef.includedVisits,
         arrivalSlaMinutes: tierDef.arrivalSlaMinutes,
+        billingModel: tierDef.billingModel,
+        monthlyPriceBdt: tierDef.monthlyPriceBdt,
+        inspectionFeeBdt: tierDef.inspectionFeeBdt,
+        preventiveCheckupsPerMonth: tierDef.preventiveCheckupsPerMonth ?? 0,
+        flatRateDiscountPercent: tierDef.flatRateDiscountPercent,
+        slaSummary: tierDef.slaSummary,
         isActive: true,
       },
     });
@@ -491,7 +451,9 @@ async function activateSubscriptionForUser(params: {
     periodEnd.setMonth(periodEnd.getMonth() + 1);
   }
 
-  const includedVisits = tierDef.includedVisits;
+  // VisitAllowance.includedVisits is non-null Int; PLAN_A & unnegotiated PLAN_D store 0
+  // and are treated as unbounded pay-per-visit / custom override by request & work-order handlers.
+  const allowanceVisits = tierDef.includedVisits ?? 0;
 
   const txResult = await prisma.$transaction(async (tx) => {
     const txAny = tx as any;
@@ -502,7 +464,7 @@ async function activateSubscriptionForUser(params: {
         const existingLog = await txAny.auditLog.findFirst({
           where: {
             category: AuditCategory.BILLING,
-            action: "SSLCOMMERZ_SUBSCRIPTION_ACTIVATED",
+            action: auditAction,
             targetId: tranId,
           },
           select: { id: true },
@@ -545,16 +507,13 @@ async function activateSubscriptionForUser(params: {
         renewalDate: periodEnd,
         currentPeriodStart: now,
         currentPeriodEnd: periodEnd,
-        ...(tierDef.code === "PLAN_D"
-          ? { customIncludedVisits: includedVisits }
-          : {}),
         visitAllowance: {
           create: {
             periodStart: now,
             periodEnd,
-            includedVisits,
+            includedVisits: allowanceVisits,
             consumedVisits: 0,
-            remainingVisits: includedVisits,
+            remainingVisits: allowanceVisits,
           },
         },
       },
@@ -572,11 +531,16 @@ async function activateSubscriptionForUser(params: {
             actorName: customer!.contactPerson || "Customer",
             actorRole: Role.CUSTOMER,
             category: AuditCategory.BILLING,
-            action: "SSLCOMMERZ_SUBSCRIPTION_ACTIVATED",
-            targetEntity: "SSLCommerzTran",
+            action: auditAction,
+            targetEntity:
+              auditAction === "SUBSCRIPTION_ACTIVATED_PAYG"
+                ? "CustomerSubscription"
+                : "SSLCommerzTran",
             targetId: tranId,
             severity: AuditSeverity.INFO,
-            details: `Activated ${tierDef.code} subscription via SSLCommerz (TX: ${tranId})`,
+            details:
+              auditDetails ||
+              `Activated ${tierDef.code} subscription via SSLCommerz (TX: ${tranId})`,
           },
         });
       } else {
@@ -605,9 +569,15 @@ export async function activateCustomerSubscription(
 ) {
   try {
     const userId = req.user!.userId;
-    const { plan, billingCycle, facilityName, address } = req.body as z.infer<
-      typeof activateSubscriptionSchema
-    >;
+    const { plan, billingCycle, facilityName, address, transactionId } =
+      req.body as z.infer<typeof activateSubscriptionSchema>;
+
+    const resolvedTier = resolvePlanTier(plan);
+    const isPayAsYouGo = resolvedTier?.code === "PLAN_A";
+    const paygTranId =
+      isPayAsYouGo
+        ? transactionId?.trim() || `PAYG-${Date.now()}-${userId.slice(-4)}`
+        : transactionId?.trim() || undefined;
 
     const result = await activateSubscriptionForUser({
       userId,
@@ -615,6 +585,13 @@ export async function activateCustomerSubscription(
       billingCycle,
       facilityName,
       address,
+      tranId: paygTranId,
+      ...(isPayAsYouGo
+        ? {
+            auditAction: "SUBSCRIPTION_ACTIVATED_PAYG",
+            auditDetails: `Activated PLAN_A (Pay-As-You-Go, ৳0/mo) directly without payment gateway (Ref: ${paygTranId})`,
+          }
+        : {}),
     });
 
     if ("errorStatus" in result && result.errorStatus) {
@@ -710,18 +687,60 @@ export async function initSslcommerzSession(
     const { plan, billingCycle, facilityName, facilityAddress, contactPhone } =
       req.body as z.infer<typeof initSslcommerzSchema>;
 
-    const tierKey = plan.trim().toLowerCase();
-    const tierDef = PLAN_TIER_MAP[tierKey];
+    const tierDef = resolvePlanTier(plan);
     if (!tierDef) {
       return res.status(400).json({
-        error: `Unsupported plan '${plan}'. Supported plans: 8hr, 12hr, 24hr, standard, priority, enterprise, custom.`,
+        error: `Unsupported plan '${plan}'. Supported plans: ${SUPPORTED_PLANS_HINT}.`,
+      });
+    }
+
+    // Enterprise Custom (PLAN_D) requires a bespoke quote — never self-checkout on SSLCommerz
+    if (tierDef.code === "PLAN_D" || tierDef.monthlyPriceBdt === null) {
+      return res.status(400).json({
+        error:
+          "Enterprise Custom (PLAN_D) requires a tailored quote. Please contact VoltOps sales.",
+      });
+    }
+
+    // Pay-As-You-Go (PLAN_A, ৳0/mo): short-circuit before SSLCommerz to avoid ৳0 gateway failure
+    if (tierDef.monthlyPriceBdt === 0) {
+      const tranId = `PAYG-${Date.now()}-${userId.slice(-4)}`;
+      const result = await activateSubscriptionForUser({
+        userId,
+        plan: tierDef.code,
+        billingCycle,
+        facilityName,
+        address: facilityAddress,
+        tranId,
+        auditAction: "SUBSCRIPTION_ACTIVATED_PAYG",
+        auditDetails: `Activated PLAN_A (Pay-As-You-Go, ৳0/mo) via zero_fee_direct (Ref: ${tranId})`,
+      });
+
+      if ("errorStatus" in result && result.errorStatus) {
+        return res.status(result.errorStatus).json({ error: result.errorMessage });
+      }
+
+      const gatewayUrl =
+        `${getFrontendUrl()}/customer` +
+        `?payment=success&plan=${encodeURIComponent(tierDef.code)}` +
+        `&mode=payg&tran_id=${encodeURIComponent(tranId)}`;
+
+      return res.status(200).json({
+        activated: true,
+        mode: "zero_fee_direct",
+        planCode: tierDef.code,
+        tranId,
+        gatewayUrl,
+        subscription: result.subscription,
       });
     }
 
     const isAnnual =
       billingCycle?.toLowerCase() === "annual" ||
       billingCycle?.toLowerCase() === "yearly";
-    const baseAmount = isAnnual ? tierDef.priceBdt * 12 : tierDef.priceBdt;
+    const baseAmount = isAnnual
+      ? tierDef.monthlyPriceBdt * 12
+      : tierDef.monthlyPriceBdt;
     const totalAmount = Math.round(baseAmount * 1.05);
 
     const user = await prisma.user.findUnique({
@@ -815,8 +834,7 @@ export async function initSslcommerzSession(
 }
 
 function resolveCanonicalPlanCode(rawPlan: string): string {
-  const key = rawPlan.trim().toLowerCase();
-  return PLAN_TIER_MAP[key]?.code ?? rawPlan;
+  return resolvePlanTier(rawPlan)?.code ?? rawPlan;
 }
 
 function extractSslcommerzCallbackParams(req: Request) {
@@ -1041,13 +1059,6 @@ export async function sslcommerzCancel(req: Request, res: Response) {
   );
 }
 
-const PLAN_BASE_PRICE_BY_CODE: Record<string, number> = {
-  PLAN_A: 1200,
-  PLAN_B: 2500,
-  PLAN_C: 4000,
-  PLAN_D: 6000,
-};
-
 export async function getCustomerInvoices(
   req: Request,
   res: Response,
@@ -1089,34 +1100,50 @@ export async function getCustomerInvoices(
       ? {
           tier: activeSub.plan.code,
           name: activeSub.plan.name,
-          slaLabel: activeSub.plan.arrivalSlaMinutes
-            ? `${activeSub.plan.arrivalSlaMinutes}-Minute Physical Arrival SLA`
-            : "Standard Operational Window",
+          slaLabel: getPlanSlaLabel(
+            activeSub.plan.code,
+            activeSub.plan.arrivalSlaMinutes,
+            (activeSub.plan as { slaSummary?: string | null }).slaSummary
+          ),
           status: activeSub.status,
         }
       : null;
 
-    const subscriptionReceipts = subscriptions.map((sub) => {
-      const subtotal = PLAN_BASE_PRICE_BY_CODE[sub.plan.code] ?? 1200;
-      const vatAmount = Math.round(subtotal * 0.05);
-      const totalAmount = subtotal + vatAmount;
-      return {
-        id: `sub-receipt-${sub.id}`,
-        invoiceNumber: `SUB-${sub.id.slice(-6).toUpperCase()}`,
-        type: "SUBSCRIPTION",
-        planCode: sub.plan.code,
-        planName: sub.plan.name,
-        currency: "BDT",
-        subtotal,
-        vatRate: 0.05,
-        vatAmount,
-        totalAmount,
-        status: "PAID",
-        issuedAt: sub.startDate,
-        paidAt: sub.startDate,
-        createdAt: sub.createdAt ?? sub.startDate,
-      };
-    });
+    // Suppress synthetic ৳0 subscription receipts for PLAN_A (Pay-As-You-Go) and unquoted PLAN_D
+    const subscriptionReceipts = subscriptions
+      .map((sub) => {
+        const planCode = sub.plan.code as PlanCode;
+        const dbMonthlyPrice = (sub.plan as { monthlyPriceBdt?: number | null })
+          .monthlyPriceBdt;
+        const subtotal =
+          typeof dbMonthlyPrice === "number"
+            ? dbMonthlyPrice
+            : PLAN_BASE_PRICE_BY_CODE[planCode] ?? null;
+
+        if (subtotal === null || subtotal <= 0) {
+          return null;
+        }
+
+        const vatAmount = Math.round(subtotal * 0.05);
+        const totalAmount = subtotal + vatAmount;
+        return {
+          id: `sub-receipt-${sub.id}`,
+          invoiceNumber: `SUB-${sub.id.slice(-6).toUpperCase()}`,
+          type: "SUBSCRIPTION",
+          planCode: sub.plan.code,
+          planName: sub.plan.name,
+          currency: "BDT",
+          subtotal,
+          vatRate: 0.05,
+          vatAmount,
+          totalAmount,
+          status: "PAID",
+          issuedAt: sub.startDate,
+          paidAt: sub.startDate,
+          createdAt: sub.createdAt ?? sub.startDate,
+        };
+      })
+      .filter((receipt): receipt is NonNullable<typeof receipt> => receipt !== null);
 
     const workOrderMetaById = new Map<
       string,

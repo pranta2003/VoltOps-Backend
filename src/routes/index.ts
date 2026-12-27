@@ -14,6 +14,7 @@ import reportRoutes from "./reportRoutes";
 import { invoiceRoutes, paymentRoutes } from "./billingRoutes";
 import chatRoutes from "./chatRoutes";
 import messageRoutes from "./messageRoutes";
+import pricingRoutes from "./pricingRoutes";
 import { requireAuth } from "../middleware/auth";
 import { authorize } from "../middleware/authorize";
 import { listAuditLogs } from "../controllers/adminController";
@@ -48,5 +49,6 @@ router.use("/invoices", invoiceRoutes);
 router.use("/payments", paymentRoutes);
 router.use("/chat", chatRoutes);
 router.use("/messages", messageRoutes);
+router.use("/pricing", pricingRoutes);
 
 export default router;

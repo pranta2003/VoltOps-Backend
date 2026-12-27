@@ -107,6 +107,38 @@ describe("Track A — Service Requests & Triage API", () => {
     expect(res.body.error).toContain("exhausted");
   });
 
+  it("allows unbounded on-demand requests for PLAN_A (Pay-As-You-Go) even when remainingVisits is 0 (201)", async () => {
+    mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+    mockPrisma.serviceRequest.findFirst.mockResolvedValue(null);
+    mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+      id: "sub-payg",
+      plan: { code: "PLAN_A" },
+      customIncludedVisits: null,
+      visitAllowance: { remainingVisits: 0 },
+    });
+    mockPrisma.serviceRequest.create.mockResolvedValue({
+      id: "sr-payg-1",
+      trackingNumber: "SR-2001",
+      category: "Electrical and power systems",
+      priority: "MEDIUM",
+      facilityAddress: "House 12, Banani, Dhaka",
+    });
+
+    const res = await request(app)
+      .post("/api/requests")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({
+        category: "Electrical and power systems",
+        problemTitle: "MCB breaker tripped",
+        problemDescription: "Office DB breaker trips under AC load.",
+        priority: "MEDIUM",
+        facilityAddress: "House 12, Banani, Dhaka",
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.serviceRequest.id).toBe("sr-payg-1");
+  });
+
   it("allows valid triage transition NEW -> REVIEWING (200)", async () => {
     mockPrisma.serviceRequest.findUnique.mockResolvedValue({
       id: "sr-1",

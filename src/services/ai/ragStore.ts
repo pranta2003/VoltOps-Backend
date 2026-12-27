@@ -9,7 +9,7 @@ export interface RagChunk {
 const KNOWLEDGE_BASE: RagChunk[] = [
   {
     id: "coverage-plans",
-    title: "VoltOps Coverage Plans & Pricing",
+    title: "VoltOps Hybrid Pricing Plans",
     keywords: [
       "plan",
       "plans",
@@ -21,33 +21,102 @@ const KNOWLEDGE_BASE: RagChunk[] = [
       "plan b",
       "plan c",
       "plan d",
-      "8-hour",
+      "pay-as-you-go",
+      "payg",
+      "on-demand",
+      "office care",
+      "amc",
       "24/7",
-      "standard",
       "priority",
+      "enterprise",
       "custom",
       "visit",
       "visits",
-      "1200",
-      "2500",
-      "4000",
+      "preventive",
+      "checkup",
+      "discount",
+      "350",
+      "3500",
+      "3675",
+      "8000",
+      "8400",
+      "once a month",
+      "1 repair",
+      "occasional",
       "প্ল্যান",
       "মূল্য",
       "দাম",
       "সাবস্ক্রিপশন",
+      "পে-অ্যাজ-ইউ-গো",
+      "অফিস কেয়ার",
+      "ভিজিট",
+      "প্রিভেন্টিভ",
+      "ইমার্জেন্সি",
+      "মাসে একবার",
     ],
     content:
-      "VoltOps offers 4 coverage plans:\n" +
-      "- Plan A (8-Hour Daily Coverage): ৳1,200/month, 15 visits, defined daily operational window, no physical arrival SLA.\n" +
-      "- Plan B (24/7 Standard): ৳2,500/month, 25 visits, 40-minute physical arrival SLA.\n" +
-      "- Plan C (24/7 Priority): ৳4,000/month, 30 visits, 20-minute rapid physical arrival SLA (2x faster).\n" +
-      "- Plan D (Custom Coverage): Bespoke shift schedules for enterprise complexes with negotiated terms (no fixed price or fixed SLA).",
+      "VoltOps offers 4 Hybrid Pricing plans covering all 7 commercial trades:\n" +
+      "- Plan A — Pay-As-You-Go (On-Demand): ৳0/month (no monthly commitment), ৳350 fixed inspection/visit fee + Standard Flat-Rate task price + extra parts, 08:00–17:00 scheduling. If your office only needs 1 repair a month, you do NOT need a monthly subscription—choose Pay-As-You-Go at ৳0/month.\n" +
+      "- Plan B — Office Care (Monthly AMC): ৳3,500/month (+5% VAT = ৳3,675/month), 08:00–17:00 window, 1 Preventive Checkup/month, 4 standard service visits/cycle, and 10% discount on Flat-Rate Price Book tasks.\n" +
+      "- Plan C — 24/7 Priority SLA: ৳8,000/month (+5% VAT = ৳8,400/month), 30–40 min emergency arrival SLA (40-minute max), 2 Preventive Checkups/month, 8 service visits/cycle, 24/7 emergency priority.\n" +
+      "- Plan D — Enterprise Custom: Custom quote, custom SLA, tailored preventive schedule & visit allowance, and multi-facility scaling.",
     contentBn:
-      "VoltOps-এ ৪টি কভারেজ প্ল্যান রয়েছে:\n" +
-      "- Plan A (8-Hour Daily Coverage): ৳১,২০০/মাস, ১৫টি ভিজিট, নির্ধারিত দৈনিক সময়সূচি, কোনো ফিজিক্যাল অ্যারাইভাল SLA নেই।\n" +
-      "- Plan B (24/7 Standard): ৳২,৫০০/মাস, ২৫টি ভিজিট, ৪০-মিনিট ফিজিক্যাল অ্যারাইভাল SLA।\n" +
-      "- Plan C (24/7 Priority): ৳৪,০০০/মাস, ৩০টি ভিজিট, ২০-মিনিট র‍্যাপিড ফিজিক্যাল অ্যারাইভাল SLA।\n" +
-      "- Plan D (Custom Coverage): এন্টারপ্রাইজ কমপ্লেক্সের জন্য কাস্টম শিফট ও আলোচনাসাপেক্ষ শর্তাবলি।",
+      "VoltOps-এ সব ৭টি কমার্শিয়াল ট্রেডের জন্য ৪টি হাইব্রিড প্রাইসিং প্ল্যান রয়েছে:\n" +
+      "- Plan A — Pay-As-You-Go (অন-ডিমান্ড): ৳০/মাস (কোনো মাসিক চার্জ নেই), ৳৩৫০ ফিক্সড ইন্সপেকশন/ভিজিট ফি + স্ট্যান্ডার্ড ফ্ল্যাট-রেট টাস্ক মূল্য + অতিরিক্ত পার্টস, ০৮:০০–১৭:০০ শিডিউলিং। আপনার অফিসে মাসে মাত্র ১টি মেরামত লাগলে মাসিক সাবস্ক্রিপশন নেওয়ার প্রয়োজন নেই—৳০/মাসে Pay-As-You-Go বেছে নিন।\n" +
+      "- Plan B — Office Care (মাসিক AMC): ৳৩,৫০০/মাস (+৫% ভ্যাট = ৳৩,৬৭৫), ০৮:০০–১৭:০০ উইন্ডো, মাসে ১টি প্রিভেন্টিভ চেকআপ, প্রতি সাইকেলে ৪টি স্ট্যান্ডার্ড সার্ভিস ভিজিট এবং ফ্ল্যাট-রেট টাস্কে ১০% ছাড়।\n" +
+      "- Plan C — 24/7 Priority SLA: ৳৮,০০০/মাস (+৫% ভ্যাট = ৳৮,৪০০), ৩০–৪০ মিনিট ইমার্জেন্সি অ্যারাইভাল SLA (সর্বোচ্চ ৪০ মিনিট), মাসে ২টি প্রিভেন্টিভ চেকআপ, প্রতি সাইকেলে ৮টি ভিজিট, ২৪/৭ ইমার্জেন্সি প্রায়োরিটি।\n" +
+      "- Plan D — Enterprise Custom: কাস্টম কোট, কাস্টম SLA, কাস্টমাইজড প্রিভেন্টিভ শিডিউল ও মাল্টি-ফ্যাসিলিটি সাপোর্ট।",
+  },
+  {
+    id: "fair-billing-policy",
+    title: "Fair Billing Policy & Flat-Rate Price Book",
+    keywords: [
+      "fair billing",
+      "flat-rate",
+      "flat rate",
+      "price book",
+      "pricebook",
+      "10 min",
+      "10 minutes",
+      "2 hours",
+      "hourly",
+      "labor",
+      "inspection",
+      "350",
+      "capped quote",
+      "quote",
+      "complex",
+      "rework",
+      "warranty",
+      "7-day",
+      "7 day",
+      "guarantee",
+      "once a month",
+      "1 repair",
+      "no monthly",
+      "ফেয়ার বিলিং",
+      "ফ্ল্যাট রেট",
+      "প্রাইস বুক",
+      "ইন্সপেকশন",
+      "কোটেশন",
+      "রিওয়ার্ক",
+      "ওয়ারেন্টি",
+      "৭ দিন",
+      "ঘণ্টা",
+      "মাসে একবার",
+    ],
+    content:
+      "VoltOps follows a 3-pillar Fair Billing Policy so customers never overpay for labor time:\n" +
+      "1. Standard Repairs — Flat-Rate Price Book: Fixed BDT price per standard task regardless of whether the repair takes 10 minutes or 2 hours (Office Care PLAN_B members get 10% off).\n" +
+      "2. Complex Jobs — ৳350 Inspection + Upfront Capped Quote: Non-standard faults start with a ৳350 fixed inspection fee and an upfront capped quote approved before work begins.\n" +
+      "3. Quality Guarantee — 7-Day Free Rework: Same-issue rework within 7 days is free of labor charge.\n" +
+      "Offices that only need 1 repair a month do NOT need a monthly plan—use Pay-As-You-Go (PLAN_A, ৳0/mo) and pay only ৳350 inspection + the fixed flat-rate task price + extra parts.",
+    contentBn:
+      "VoltOps ৩টি স্তম্ভের ফেয়ার বিলিং পলিসি অনুসরণ করে যাতে গ্রাহককে অযথা ঘণ্টার হিসাবে বাড়তি চার্জ দিতে না হয়:\n" +
+      "১. স্ট্যান্ডার্ড মেরামত — ফ্ল্যাট-রেট প্রাইস বুক: কাজটি ১০ মিনিট লাগুক বা ২ ঘণ্টা, প্রতিটি স্ট্যান্ডার্ড টাস্কের জন্য নির্ধারিত ফিক্সড মূল্য (Office Care PLAN_B গ্রাহকদের জন্য ১০% ছাড়)।\n" +
+      "২. জটিল কাজ — ৳৩৫০ ইন্সপেকশন + অগ্রিম ক্যাপড কোটেশন: জটিল সমস্যার ক্ষেত্রে ৳৩৫০ ইন্সপেকশন ফি-র পর কাজ শুরুর আগেই সর্বোচ্চ সীমাবদ্ধ (capped) কোটেশন অনুমোদন নেওয়া হয়।\n" +
+      "৩. কোয়ালিটি গ্যারান্টি — ৭ দিনের ফ্রি রিওয়ার্ক: কাজ শেষের ৭ দিনের মধ্যে একই সমস্যা পুনরায় দেখা দিলে লেবার চার্জ ছাড়াই ফ্রি রিওয়ার্ক দেওয়া হয়।\n" +
+      "যে অফিসে মাসে মাত্র ১টি মেরামত লাগে, তাদের মাসিক প্ল্যান নেওয়ার দরকার নেই—৳০/মাসে Pay-As-You-Go (PLAN_A) ব্যবহার করে শুধু ৳৩৫০ ইন্সপেকশন + ফ্ল্যাট-রেট টাস্ক মূল্য + অতিরিক্ত পার্টস পরিশোধ করলেই হবে।",
   },
   {
     id: "arrival-sla",
@@ -57,10 +126,11 @@ const KNOWLEDGE_BASE: RagChunk[] = [
       "arrival",
       "minute",
       "minutes",
-      "20m",
+      "30-40",
       "40m",
-      "20-minute",
       "40-minute",
+      "30-minute",
+      "emergency",
       "response",
       "time",
       "পৌঁছানো",
@@ -68,10 +138,11 @@ const KNOWLEDGE_BASE: RagChunk[] = [
     ],
     content:
       "Physical Arrival SLA in VoltOps strictly means the physical arrival of a certified technician on site—not email acknowledgment or repair completion. " +
-      "Plan B guarantees a 40-minute physical arrival SLA, Plan C guarantees a 20-minute rapid physical arrival SLA, Plan A has no physical arrival SLA, and Plan D is negotiated.",
+      "Plan C (24/7 Priority SLA) guarantees a 30–40 minute emergency physical arrival SLA (40-minute ceiling). " +
+      "Plan A (Pay-As-You-Go) and Plan B (Office Care AMC) operate on scheduled 08:00–17:00 windows without an emergency arrival timer, and Plan D (Enterprise Custom) uses a custom negotiated SLA.",
     contentBn:
       "VoltOps-এ Physical Arrival SLA বলতে সার্টিফায়েড টেকনিশিয়ানের সরাসরি সাইটে পৌঁছানোকে বোঝায় (ইমেইল রিপ্লাই বা মেরামত শেষ হওয়া নয়)। " +
-      "Plan B-তে ৪০ মিনিট এবং Plan C-তে ২০ মিনিট ফিজিক্যাল অ্যারাইভাল SLA রয়েছে।",
+      "Plan C (24/7 Priority SLA)-তে ৩০–৪০ মিনিটের (সর্বোচ্চ ৪০ মিনিট) ইমার্জেন্সি ফিজিক্যাল অ্যারাইভাল SLA রয়েছে। Plan A ও Plan B ০৮:০০–১৭:০০ নির্ধারিত সময়ে সার্ভিস দেয় এবং Plan D-তে কাস্টম SLA নির্ধারিত হয়।",
   },
   {
     id: "supported-trades",
@@ -205,13 +276,100 @@ const KNOWLEDGE_BASE: RagChunk[] = [
   },
 ];
 
+const QUERY_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "are",
+  "but",
+  "not",
+  "you",
+  "all",
+  "can",
+  "her",
+  "was",
+  "one",
+  "our",
+  "out",
+  "day",
+  "get",
+  "has",
+  "him",
+  "his",
+  "how",
+  "its",
+  "may",
+  "new",
+  "now",
+  "old",
+  "see",
+  "two",
+  "way",
+  "who",
+  "why",
+  "did",
+  "let",
+  "put",
+  "say",
+  "she",
+  "too",
+  "use",
+  "that",
+  "this",
+  "with",
+  "have",
+  "from",
+  "they",
+  "will",
+  "what",
+  "when",
+  "make",
+  "like",
+  "just",
+  "know",
+  "take",
+  "into",
+  "year",
+  "your",
+  "good",
+  "some",
+  "them",
+  "than",
+  "then",
+  "look",
+  "only",
+  "come",
+  "over",
+  "also",
+  "back",
+  "after",
+  "work",
+  "well",
+  "even",
+  "want",
+  "give",
+  "most",
+  "about",
+  "tell",
+  "more",
+  "does",
+  "need",
+  "there",
+  "their",
+  "which",
+  "would",
+  "could",
+  "should",
+  "where",
+]);
+
 function tokenize(text: string): string[] {
   return text
     .toLowerCase()
     .replace(/(\d),(\d)/g, "$1$2")
     .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, " ")
     .split(/\s+/)
-    .filter((t) => t.length > 1);
+    .filter((t) => t.length > 1 && !QUERY_STOPWORDS.has(t));
 }
 
 const GREETING_PREFIX =
@@ -250,7 +408,9 @@ export function retrieveRagChunks(query: string, topK = 3): RagChunk[] {
     }
 
     let score = 0;
-    const haystackTokens = new Set(tokenize(`${chunk.title} ${chunk.content} ${chunk.keywords.join(" ")}`));
+    const haystackTokens = new Set(
+      tokenize(`${chunk.title} ${chunk.content} ${chunk.contentBn} ${chunk.keywords.join(" ")}`)
+    );
 
     for (const kw of chunk.keywords) {
       const isCompound = kw.includes(" ") || kw.includes("-") || kw.includes("/");

@@ -159,12 +159,22 @@ async function loadAuthenticatedAccountContext(
       planCode?: string;
       arrivalSlaMinutes?: number | null;
       remainingVisits?: number | null;
+      isUnlimited?: boolean;
     };
     if (d.active && d.planCode) {
-      const sla = d.arrivalSlaMinutes ? `${d.arrivalSlaMinutes}m SLA` : "no arrival SLA";
-      const visits =
-        typeof d.remainingVisits === "number" ? `, ${d.remainingVisits} visits remaining` : "";
-      summaryParts.push(`Active plan: ${d.planCode} (${sla}${visits})`);
+      if (d.planCode === "PLAN_A" || d.isUnlimited) {
+        summaryParts.push(`Active plan: ${d.planCode} (Pay-As-You-Go, on-demand scheduling)`);
+      } else {
+        const sla =
+          d.planCode === "PLAN_C" && d.arrivalSlaMinutes === 40
+            ? "30-40m emergency SLA"
+            : d.arrivalSlaMinutes
+              ? `${d.arrivalSlaMinutes}m SLA`
+              : "scheduled 08:00-17:00 window";
+        const visits =
+          typeof d.remainingVisits === "number" ? `, ${d.remainingVisits} visits remaining` : "";
+        summaryParts.push(`Active plan: ${d.planCode} (${sla}${visits})`);
+      }
     }
   }
 

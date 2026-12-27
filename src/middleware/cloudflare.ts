@@ -24,7 +24,10 @@ export function cloudflareMiddleware(
 
   if (
     req.method === "GET" &&
-    (req.path === "/" || req.path === "/api/docs.json")
+    (req.path === "/" ||
+      req.path === "/api/docs.json" ||
+      req.path === "/api/pricing/catalog" ||
+      req.path === "/api/pricing/price-book")
   ) {
     res.setHeader("Cache-Control", "public, max-age=60, s-maxage=300");
   } else if (req.path.startsWith("/api")) {

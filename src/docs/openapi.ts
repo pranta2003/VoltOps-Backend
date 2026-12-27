@@ -168,10 +168,42 @@ export const openApiSpec = {
         },
       },
     },
+    "/api/pricing/catalog": {
+      get: {
+        tags: ["Customers & Requests"],
+        summary: "[PUBLIC] Get Hybrid Pricing plans, Fair Billing Policy & price book summary",
+        responses: {
+          "200": { description: "Public Hybrid Pricing catalog (PLAN_A..PLAN_D) and Fair Billing Policy" },
+        },
+      },
+    },
+    "/api/pricing/price-book": {
+      get: {
+        tags: ["Customers & Requests"],
+        summary: "[PUBLIC] Get Flat-Rate Task Price Book (filterable by trade or service group)",
+        parameters: [
+          {
+            name: "trade",
+            in: "query",
+            required: false,
+            schema: { type: "string", example: "Electrical and power systems" },
+          },
+          {
+            name: "group",
+            in: "query",
+            required: false,
+            schema: { type: "string", example: "Electrical" },
+          },
+        ],
+        responses: {
+          "200": { description: "Flat-rate tasks mapped to canonical trades with PLAN_B 10% AMC discount" },
+        },
+      },
+    },
     "/api/customers/subscription/activate": {
       post: {
         tags: ["Customers & Requests"],
-        summary: "[CUSTOMER] Activate or upgrade customer subscription",
+        summary: "[CUSTOMER] Activate or upgrade customer subscription (direct for PLAN_A ৳0/mo)",
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -183,10 +215,16 @@ export const openApiSpec = {
                 properties: {
                   plan: {
                     type: "string",
-                    example: "8hr",
-                    description: "Plan tier key (8hr, 12hr, 24hr, standard, priority, enterprise, custom)",
+                    example: "pay-as-you-go",
+                    description:
+                      "Plan code or slug (PLAN_A / pay-as-you-go, PLAN_B / office-care, PLAN_C / priority-sla, PLAN_D / enterprise-custom; legacy slugs supported)",
                   },
                   billingCycle: { type: "string", example: "monthly" },
+                  paymentMethod: {
+                    type: "string",
+                    example: "NONE",
+                    description: "Optional for PLAN_A. Supported: NONE, BKASH, NAGAD, SSLCOMMERZ, CARD",
+                  },
                   transactionId: { type: "string", example: "TXN-12345" },
                   facilityName: { type: "string", example: "Acme Factory" },
                   address: { type: "string", example: "123 Industrial Rd, Dhaka" },
@@ -198,6 +236,40 @@ export const openApiSpec = {
         responses: {
           "200": { description: "Activated subscription details" },
           "400": { description: "Unsupported plan or invalid input" },
+          "401": { description: "Unauthorized" },
+        },
+      },
+    },
+    "/api/customers/subscription/sslcommerz/init": {
+      post: {
+        tags: ["Customers & Requests"],
+        summary: "[CUSTOMER] Initiate SSLCommerz checkout (PLAN_B/C) or zero-fee direct activation (PLAN_A)",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["plan"],
+                properties: {
+                  plan: {
+                    type: "string",
+                    example: "PLAN_B",
+                    description: "PLAN_A activates directly (mode: zero_fee_direct); PLAN_B (৳3,675 incl. VAT) and PLAN_C (৳8,400 incl. VAT) initiate SSLCommerz; PLAN_D returns 400 (custom quote required).",
+                  },
+                  billingCycle: { type: "string", example: "monthly" },
+                  facilityName: { type: "string", example: "Acme Factory" },
+                  facilityAddress: { type: "string", example: "Plot 42, Dhaka EPZ" },
+                  contactPhone: { type: "string", example: "01700000000" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "SSLCommerz gateway URL or zero_fee_direct activation payload for PLAN_A" },
+          "400": { description: "Unsupported plan or PLAN_D custom quote required" },
           "401": { description: "Unauthorized" },
         },
       },
