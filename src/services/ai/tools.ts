@@ -47,11 +47,20 @@ export async function executeTool(
         const sub = await prisma.customerSubscription.findFirst({
           where: { customerId: customer.id, status: "ACTIVE" },
           include: {
-            plan: { select: { code: true, name: true, arrivalSlaMinutes: true } },
+            plan: {
+              select: {
+                code: true,
+                name: true,
+                arrivalSlaMinutes: true,
+                billingModel: true,
+                slaSummary: true,
+              },
+            },
             visitAllowance: { select: { includedVisits: true, remainingVisits: true } },
           },
           orderBy: { createdAt: "desc" },
         });
+        const isPayAsYouGo = sub?.plan.code === "PLAN_A";
         return {
           tool,
           ok: true,
@@ -60,9 +69,18 @@ export async function executeTool(
                 active: true,
                 planCode: sub.plan.code,
                 planName: sub.plan.name,
+                billingModel:
+                  sub.plan.billingModel ??
+                  (isPayAsYouGo ? "PAY_AS_YOU_GO" : undefined),
+                slaSummary: sub.plan.slaSummary ?? null,
                 arrivalSlaMinutes: sub.customArrivalSlaMinutes ?? sub.plan.arrivalSlaMinutes,
-                includedVisits: sub.visitAllowance?.includedVisits ?? null,
-                remainingVisits: sub.visitAllowance?.remainingVisits ?? null,
+                isUnlimited: isPayAsYouGo,
+                includedVisits: isPayAsYouGo
+                  ? null
+                  : sub.visitAllowance?.includedVisits ?? null,
+                remainingVisits: isPayAsYouGo
+                  ? null
+                  : sub.visitAllowance?.remainingVisits ?? null,
                 renewalDate: sub.renewalDate,
               }
             : { active: false, message: "No active subscription found." },

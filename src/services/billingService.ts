@@ -6,9 +6,39 @@ import {
   Role,
 } from "@prisma/client";
 import { prisma } from "../lib/prisma";
+import {
+  HYBRID_PLANS_BY_CODE,
+  INSPECTION_FEE_BDT,
+  PlanCode,
+  getDefaultFlatRateItemForTrade,
+} from "../constants/pricingCatalog";
 
 export const BDT_CURRENCY = "BDT";
 export const VAT_RATE = new Prisma.Decimal("0.0500");
+
+/**
+ * Applies plan-specific flat-rate task discount using deterministic Decimal math.
+ * PLAN_B (Office Care AMC) receives a 10% discount on Flat-Rate Price Book tasks.
+ */
+export function applyFlatRateDiscount(
+  amount: string | number | Prisma.Decimal,
+  planCode?: string | null
+): Prisma.Decimal {
+  const base = new Prisma.Decimal(amount).toDecimalPlaces(
+    2,
+    Prisma.Decimal.ROUND_HALF_UP
+  );
+  if (!planCode || !(planCode in HYBRID_PLANS_BY_CODE)) {
+    return base;
+  }
+  const discountPercent =
+    HYBRID_PLANS_BY_CODE[planCode as PlanCode].flatRateDiscountPercent;
+  if (discountPercent <= 0) {
+    return base;
+  }
+  const multiplier = new Prisma.Decimal(100 - discountPercent).div(100);
+  return base.mul(multiplier).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+}
 
 export class BillingHttpError extends Error {
   status: number;
@@ -149,16 +179,47 @@ export async function generateInvoiceForWorkOrder(
       throw new BillingHttpError(404, "Work order not found.");
     }
 
+    const buildDefaultFairBillingItems = (): BillingLineItemInput[] => {
+      const task = getDefaultFlatRateItemForTrade(workOrder.category);
+      const planCode = workOrder.planCodeSnapshot;
+      const taskUnitPrice = applyFlatRateDiscount(task.flatRateBdt, planCode);
+
+      if (planCode === "PLAN_A") {
+        return [
+          {
+            description: `Inspection / Visit Fee — ${workOrder.orderNumber} (Pay-As-You-Go)`,
+            quantity: 1,
+            unitPrice: new Prisma.Decimal(INSPECTION_FEE_BDT).toFixed(2),
+          },
+          {
+            description: `Flat-Rate Task (${task.code}): ${task.taskName} — ${workOrder.orderNumber}`,
+            quantity: 1,
+            unitPrice: taskUnitPrice.toFixed(2),
+          },
+        ];
+      }
+
+      if (planCode === "PLAN_B") {
+        return [
+          {
+            description: `Flat-Rate Task (${task.code}, 10% Office Care AMC Discount): ${task.taskName} — ${workOrder.orderNumber}`,
+            quantity: 1,
+            unitPrice: taskUnitPrice.toFixed(2),
+          },
+        ];
+      }
+
+      return [
+        {
+          description: `Flat-Rate Task (${task.code}): ${task.taskName} — ${workOrder.orderNumber}`,
+          quantity: 1,
+          unitPrice: taskUnitPrice.toFixed(2),
+        },
+      ];
+    };
+
     const effectiveItems: BillingLineItemInput[] =
-      items && items.length > 0
-        ? items
-        : [
-            {
-              description: `Field Service — ${workOrder.orderNumber} (${workOrder.category})`,
-              quantity: 1,
-              unitPrice: "1500.00",
-            },
-          ];
+      items && items.length > 0 ? items : buildDefaultFairBillingItems();
 
     const totals = calculateInvoiceTotals(effectiveItems);
     const status = options.status ?? InvoiceStatus.ISSUED;

@@ -16,6 +16,7 @@ import {
   PrismaClient,
   Role,
   TechnicianStatus,
+  VerificationStatus,
   SubscriptionStatus,
   VisitUsageReason,
   AssetStatus,
@@ -26,6 +27,7 @@ import {
   LeaveRequestStatus,
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { HYBRID_PLANS } from "../src/constants/pricingCatalog";
 
 const prisma = new PrismaClient();
 
@@ -170,40 +172,9 @@ async function main() {
     }
   }
 
-  // --- Track A: Coverage Plans (4 canonical plans) ---
-  const planDefs = [
-    {
-      code: "PLAN_A",
-      name: "Plan A — Standard",
-      coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
-      includedVisits: 5,
-      arrivalSlaMinutes: null,
-    },
-    {
-      code: "PLAN_B",
-      name: "Plan B — Priority",
-      coverageWindow: "Sun–Thu, 8:00 AM – 8:00 PM",
-      includedVisits: 10,
-      arrivalSlaMinutes: 40,
-    },
-    {
-      code: "PLAN_C",
-      name: "Plan C — Enterprise 24/7",
-      coverageWindow: "24/7",
-      includedVisits: 15,
-      arrivalSlaMinutes: 20,
-    },
-    {
-      code: "PLAN_D",
-      name: "Plan D — Custom SLA",
-      coverageWindow: "Custom",
-      includedVisits: null,
-      arrivalSlaMinutes: null,
-    },
-  ];
-
+  // --- Track A: Coverage Plans (4 canonical Hybrid Pricing plans) ---
   const plansByCode: Record<string, { id: string; code: string; includedVisits: number | null; arrivalSlaMinutes: number | null }> = {};
-  for (const p of planDefs) {
+  for (const p of HYBRID_PLANS) {
     const plan = await prisma.coveragePlan.upsert({
       where: { code: p.code },
       update: {
@@ -211,6 +182,12 @@ async function main() {
         coverageWindow: p.coverageWindow,
         includedVisits: p.includedVisits,
         arrivalSlaMinutes: p.arrivalSlaMinutes,
+        billingModel: p.billingModel,
+        monthlyPriceBdt: p.monthlyPriceBdt,
+        inspectionFeeBdt: p.inspectionFeeBdt,
+        preventiveCheckupsPerMonth: p.preventiveCheckupsPerMonth ?? 0,
+        flatRateDiscountPercent: p.flatRateDiscountPercent,
+        slaSummary: p.slaSummary,
         isActive: true,
       },
       create: {
@@ -219,6 +196,12 @@ async function main() {
         coverageWindow: p.coverageWindow,
         includedVisits: p.includedVisits,
         arrivalSlaMinutes: p.arrivalSlaMinutes,
+        billingModel: p.billingModel,
+        monthlyPriceBdt: p.monthlyPriceBdt,
+        inspectionFeeBdt: p.inspectionFeeBdt,
+        preventiveCheckupsPerMonth: p.preventiveCheckupsPerMonth ?? 0,
+        flatRateDiscountPercent: p.flatRateDiscountPercent,
+        slaSummary: p.slaSummary,
         isActive: true,
       },
     });
@@ -270,9 +253,9 @@ async function main() {
       subscriptionId: subscription.id,
       periodStart,
       periodEnd,
-      includedVisits: 10,
+      includedVisits: 4,
       consumedVisits: 1,
-      remainingVisits: 9,
+      remainingVisits: 3,
     },
   });
 
@@ -359,7 +342,7 @@ async function main() {
   });
 
   const slaStartAt = new Date();
-  const slaDeadline = new Date(slaStartAt.getTime() + 40 * 60 * 1000);
+  const slaDeadline = null; // PLAN_B Office Care operates on 08:00–17:00 scheduled window (no emergency arrival timer)
 
   const wo1 = await prisma.workOrder.upsert({
     where: { orderNumber: "WO-2001" },

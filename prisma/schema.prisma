@@ -260,15 +260,22 @@ enum ServiceRequestStatus {
 }
 
 model CoveragePlan {
-  id                String   @id @default(cuid())
-  code              String   @unique // "PLAN_A" | "PLAN_B" | "PLAN_C" | "PLAN_D"
-  name              String
-  coverageWindow    String
-  includedVisits    Int?     // null for Plan D custom
-  arrivalSlaMinutes Int?     // null for Plan A & Plan D, 40 for Plan B, 20 for Plan C
-  isActive          Boolean  @default(true)
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id                         String   @id @default(cuid())
+  code                       String   @unique // "PLAN_A" | "PLAN_B" | "PLAN_C" | "PLAN_D"
+  name                       String
+  coverageWindow             String
+  includedVisits             Int?     // null for PLAN_A (pay-per-visit) & PLAN_D (custom)
+  arrivalSlaMinutes          Int?     // null for PLAN_A, PLAN_B, unnegotiated PLAN_D; 40 for PLAN_C
+  // Additive Hybrid Pricing metadata (safe for prisma db push)
+  billingModel               String   @default("SUBSCRIPTION")
+  monthlyPriceBdt            Int?     // 0 for PLAN_A, 3500 for PLAN_B, 8000 for PLAN_C, null for PLAN_D
+  inspectionFeeBdt           Int      @default(350)
+  preventiveCheckupsPerMonth Int      @default(0)
+  flatRateDiscountPercent    Int      @default(0)
+  slaSummary                 String?
+  isActive                   Boolean  @default(true)
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
 
   subscriptions CustomerSubscription[]
 

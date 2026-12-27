@@ -8,6 +8,7 @@ import {
 } from "@prisma/client";
 import { z } from "zod";
 import { canonicalTradeSchema } from "../constants/trades";
+import { HYBRID_PLANS_BY_CODE } from "../constants/pricingCatalog";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 import { notifyUsersByRole } from "../services/notificationService";
 import {
@@ -187,7 +188,7 @@ export async function createServiceRequest(
       }
     }
 
-    // Verify active subscription & remaining visits (auto-provision PLAN_A if missing)
+    // Verify active subscription & remaining visits (auto-provision PLAN_A Pay-As-You-Go if missing)
     let activeSub = await prisma.customerSubscription.findFirst({
       where: { customerId, status: SubscriptionStatus.ACTIVE },
       include: { plan: true, visitAllowance: true },
@@ -195,17 +196,24 @@ export async function createServiceRequest(
     });
 
     if (!activeSub) {
+      const planADef = HYBRID_PLANS_BY_CODE.PLAN_A;
       let planA = await prisma.coveragePlan.findUnique({
         where: { code: "PLAN_A" },
       });
       if (!planA) {
         planA = await prisma.coveragePlan.create({
           data: {
-            code: "PLAN_A",
-            name: "Plan A — Standard",
-            coverageWindow: "Sun–Thu, 9:00 AM – 6:00 PM",
-            includedVisits: 15,
-            arrivalSlaMinutes: null,
+            code: planADef.code,
+            name: planADef.name,
+            coverageWindow: planADef.coverageWindow,
+            includedVisits: planADef.includedVisits,
+            arrivalSlaMinutes: planADef.arrivalSlaMinutes,
+            billingModel: planADef.billingModel,
+            monthlyPriceBdt: planADef.monthlyPriceBdt,
+            inspectionFeeBdt: planADef.inspectionFeeBdt,
+            preventiveCheckupsPerMonth: planADef.preventiveCheckupsPerMonth ?? 0,
+            flatRateDiscountPercent: planADef.flatRateDiscountPercent,
+            slaSummary: planADef.slaSummary,
             isActive: true,
           },
         });
@@ -227,9 +235,9 @@ export async function createServiceRequest(
             create: {
               periodStart: now,
               periodEnd,
-              includedVisits: 15,
+              includedVisits: 0,
               consumedVisits: 0,
-              remainingVisits: 15,
+              remainingVisits: 0,
             },
           },
         },
@@ -237,10 +245,11 @@ export async function createServiceRequest(
       });
     }
 
+    const isPayAsYouGo = activeSub.plan.code === "PLAN_A";
     const isPlanDOverride =
       activeSub.plan.code === "PLAN_D" && activeSub.customIncludedVisits === null;
 
-    if (!isPlanDOverride) {
+    if (!isPayAsYouGo && !isPlanDOverride) {
       const remaining = activeSub.visitAllowance?.remainingVisits ?? 0;
       if (remaining <= 0) {
         return res.status(403).json({

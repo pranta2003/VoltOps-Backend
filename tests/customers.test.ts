@@ -35,6 +35,10 @@ const mockPrisma = vi.hoisted(() => {
     user: {
       findUnique: vi.fn(),
     },
+    auditLog: {
+      findFirst: vi.fn(),
+      create: vi.fn(),
+    },
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockPrisma)),
     customerAsset: {
       findMany: vi.fn(),
@@ -120,21 +124,31 @@ describe("Track A — Customer Assets API", () => {
   });
 
   it.each([
-    { slug: "247-standard", expectedCode: "PLAN_B", expectedVisits: 25, paymentMethod: "bkash" },
-    { slug: "247-priority", expectedCode: "PLAN_C", expectedVisits: 30, paymentMethod: "NAGAD" },
-    { slug: "8hr-daily", expectedCode: "PLAN_A", expectedVisits: 15, paymentMethod: "sslcommerz" },
-    { slug: "custom-coverage", expectedCode: "PLAN_D", expectedVisits: 30, paymentMethod: "CARD" },
+    { slug: "pay-as-you-go", expectedCode: "PLAN_A", expectedVisits: null, paymentMethod: "NONE" },
+    { slug: "office-care", expectedCode: "PLAN_B", expectedVisits: 4, paymentMethod: "bkash" },
+    { slug: "priority-sla", expectedCode: "PLAN_C", expectedVisits: 8, paymentMethod: "NAGAD" },
+    { slug: "enterprise-custom", expectedCode: "PLAN_D", expectedVisits: null, paymentMethod: "CARD" },
+    // Backward-compatible legacy slugs
+    { slug: "8hr-daily", expectedCode: "PLAN_A", expectedVisits: null, paymentMethod: "sslcommerz" },
+    { slug: "247-standard", expectedCode: "PLAN_B", expectedVisits: 4, paymentMethod: "bkash" },
+    { slug: "247-priority", expectedCode: "PLAN_C", expectedVisits: 8, paymentMethod: "NAGAD" },
+    { slug: "custom-coverage", expectedCode: "PLAN_D", expectedVisits: null, paymentMethod: "CARD" },
   ])(
     "activates subscription for plan slug '$slug' -> $expectedCode (201/200)",
     async ({ slug, expectedCode, expectedVisits, paymentMethod }) => {
-      mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+      mockPrisma.customerProfile.findUnique.mockResolvedValue({
+        id: "cust-prof-1",
+        contactPerson: "Cust One",
+      });
+      mockPrisma.auditLog.findFirst.mockResolvedValue(null);
+      mockPrisma.auditLog.create.mockResolvedValue({ id: "audit-1" });
       mockPrisma.coveragePlan.findUnique.mockResolvedValue({
         id: `plan-${expectedCode}`,
         code: expectedCode,
         name: expectedCode,
-        coverageWindow: "24/7",
+        coverageWindow: expectedCode === "PLAN_C" ? "24/7" : "08:00–17:00",
         includedVisits: expectedVisits,
-        arrivalSlaMinutes: expectedCode === "PLAN_B" ? 40 : expectedCode === "PLAN_C" ? 20 : null,
+        arrivalSlaMinutes: expectedCode === "PLAN_C" ? 40 : null,
       });
       mockPrisma.customerSubscription.updateMany.mockResolvedValue({ count: 0 });
       mockPrisma.customerSubscription.create.mockResolvedValue({
@@ -143,12 +157,6 @@ describe("Track A — Customer Assets API", () => {
         planId: `plan-${expectedCode}`,
         status: "ACTIVE",
         plan: { code: expectedCode },
-      });
-      mockPrisma.visitAllowance.upsert.mockResolvedValue({
-        id: "va-1",
-        customerId: "cust-prof-1",
-        totalVisits: expectedVisits,
-        usedVisits: 0,
       });
 
       const res = await request(app)
@@ -164,7 +172,77 @@ describe("Track A — Customer Assets API", () => {
     }
   );
 
-  it("initiates SSLCommerz v4 sandbox session and returns GatewayPageURL", async () => {
+  it("activates PLAN_A (৳0/mo Pay-As-You-Go) directly via mode: zero_fee_direct without calling SSLCommerz", async () => {
+    process.env.FRONTEND_URL = "https://voltops-frontend.vercel.app";
+    mockPrisma.customerProfile.findUnique.mockResolvedValue({
+      id: "cust-prof-1",
+      companyName: "Small Office Ltd",
+      contactPerson: "Karim",
+    });
+    mockPrisma.auditLog.findFirst.mockResolvedValue(null);
+    mockPrisma.auditLog.create.mockResolvedValue({ id: "audit-payg-1" });
+    mockPrisma.coveragePlan.findUnique.mockResolvedValue({
+      id: "plan-PLAN_A",
+      code: "PLAN_A",
+      name: "Pay-As-You-Go (On-Demand)",
+      coverageWindow: "08:00–17:00",
+      includedVisits: null,
+      arrivalSlaMinutes: null,
+      billingModel: "PAY_AS_YOU_GO",
+      monthlyPriceBdt: 0,
+    });
+    mockPrisma.customerSubscription.updateMany.mockResolvedValue({ count: 0 });
+    mockPrisma.customerSubscription.create.mockResolvedValue({
+      id: "sub-payg-1",
+      customerId: "cust-prof-1",
+      planId: "plan-PLAN_A",
+      status: "ACTIVE",
+      plan: { code: "PLAN_A", name: "Pay-As-You-Go (On-Demand)" },
+      visitAllowance: { includedVisits: 0, consumedVisits: 0, remainingVisits: 0 },
+    });
+
+    const httpsSpy = vi.spyOn(https, "request");
+
+    const res = await request(app)
+      .post("/api/customers/subscription/sslcommerz/init")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({ plan: "PLAN_A", billingCycle: "monthly" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.activated).toBe(true);
+    expect(res.body.mode).toBe("zero_fee_direct");
+    expect(res.body.planCode).toBe("PLAN_A");
+    expect(res.body.tranId).toMatch(/^PAYG-/);
+    expect(res.body.gatewayUrl).toContain(
+      "https://voltops-frontend.vercel.app/customer?payment=success&plan=PLAN_A&mode=payg"
+    );
+    expect(httpsSpy).not.toHaveBeenCalled();
+    expect(mockPrisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: "SUBSCRIPTION_ACTIVATED_PAYG",
+          targetEntity: "CustomerSubscription",
+        }),
+      })
+    );
+    httpsSpy.mockRestore();
+  });
+
+  it("rejects PLAN_D (Enterprise Custom) on SSLCommerz init with 400 custom quote error", async () => {
+    const httpsSpy = vi.spyOn(https, "request");
+
+    const res = await request(app)
+      .post("/api/customers/subscription/sslcommerz/init")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({ plan: "PLAN_D", billingCycle: "monthly" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/custom quote|tailored quote/i);
+    expect(httpsSpy).not.toHaveBeenCalled();
+    httpsSpy.mockRestore();
+  });
+
+  it("initiates SSLCommerz v4 sandbox session for PLAN_B (3675.00 BDT) and returns GatewayPageURL", async () => {
     process.env.SSLCOMMERZ_STORE_ID = "test_store";
     process.env.SSLCOMMERZ_STORE_PASSWD = "test_pass";
     mockPrisma.user.findUnique.mockResolvedValue({
@@ -172,13 +250,16 @@ describe("Track A — Customer Assets API", () => {
       email: "cust1@test.com",
     });
 
+    let capturedBody = "";
     const httpsSpy = vi.spyOn(https, "request").mockImplementation(((_opts: unknown, cb?: (res: unknown) => void) => {
       const req = new EventEmitter() as EventEmitter & {
-        write: () => void;
+        write: (chunk: string) => void;
         end: () => void;
         destroy: () => void;
       };
-      req.write = vi.fn();
+      req.write = (chunk: string) => {
+        capturedBody += chunk;
+      };
       req.destroy = vi.fn();
       req.end = () => {
         const res = new EventEmitter() as EventEmitter & { statusCode: number };
@@ -201,7 +282,7 @@ describe("Track A — Customer Assets API", () => {
     const res = await request(app)
       .post("/api/customers/subscription/sslcommerz/init")
       .set("Authorization", `Bearer ${customerToken}`)
-      .send({ plan: "247-standard", billingCycle: "monthly" });
+      .send({ plan: "office-care", billingCycle: "monthly" });
 
     expect(res.status).toBe(200);
     expect(res.body.gatewayUrl).toBe(
@@ -209,6 +290,8 @@ describe("Track A — Customer Assets API", () => {
     );
     expect(res.body.mode).toBe("live_sandbox");
     expect(res.body.tranId).toMatch(/^VOLT-/);
+    const params = new URLSearchParams(capturedBody);
+    expect(params.get("total_amount")).toBe("3675.00");
     httpsSpy.mockRestore();
   });
 
@@ -239,7 +322,7 @@ describe("Track A — Customer Assets API", () => {
     const res = await request(app)
       .post("/api/customers/subscription/sslcommerz/init")
       .set("Authorization", `Bearer ${customerToken}`)
-      .send({ plan: "247-standard", billingCycle: "monthly" });
+      .send({ plan: "office-care", billingCycle: "monthly" });
 
     expect(res.status).toBe(200);
     expect(res.body.mode).toBe("hosted_sandbox_fallback");
@@ -247,20 +330,26 @@ describe("Track A — Customer Assets API", () => {
       "https://voltops-frontend.vercel.app/payment/sslcommerz-gateway?"
     );
     expect(res.body.gatewayUrl).toContain("plan=PLAN_B");
+    expect(res.body.gatewayUrl).toContain("amount=3675");
     expect(res.body.tranId).toMatch(/^VOLT-/);
     httpsSpy.mockRestore();
   });
 
   it("activates subscription and redirects 302 to /customer on SSLCommerz success callback", async () => {
     process.env.FRONTEND_URL = "https://voltops.vercel.app";
-    mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+    mockPrisma.customerProfile.findUnique.mockResolvedValue({
+      id: "cust-prof-1",
+      contactPerson: "Cust One",
+    });
+    mockPrisma.auditLog.findFirst.mockResolvedValue(null);
+    mockPrisma.auditLog.create.mockResolvedValue({ id: "audit-ssl-1" });
     mockPrisma.coveragePlan.findUnique.mockResolvedValue({
       id: "plan-PLAN_B",
       code: "PLAN_B",
-      name: "Plan B — 24/7 Standard",
-      coverageWindow: "24/7",
-      includedVisits: 25,
-      arrivalSlaMinutes: 40,
+      name: "Office Care (Monthly AMC)",
+      coverageWindow: "08:00–17:00",
+      includedVisits: 4,
+      arrivalSlaMinutes: null,
     });
     mockPrisma.customerSubscription.updateMany.mockResolvedValue({ count: 0 });
     mockPrisma.customerSubscription.create.mockResolvedValue({
@@ -275,7 +364,7 @@ describe("Track A — Customer Assets API", () => {
       .query({
         tran_id: "VOLT-12345-st-1",
         userId: "user-cust-1",
-        plan: "247-standard",
+        plan: "office-care",
         billingCycle: "monthly",
       });
 
@@ -286,11 +375,13 @@ describe("Track A — Customer Assets API", () => {
     expect(mockPrisma.customerSubscription.create).toHaveBeenCalled();
   });
 
-  it("GET /api/customers/invoices returns per-user invoices, 0 outstandingBalance, and real PLAN_A activePlan", async () => {
+  it("GET /api/customers/invoices suppresses synthetic ৳0 receipt for PLAN_A and bills PLAN_B at ৳3,675 (+5% VAT)", async () => {
     mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
     mockPrisma.invoice.findMany.mockResolvedValue([]);
     const startDate = new Date("2026-12-12T05:00:00.000Z");
-    mockPrisma.customerSubscription.findMany.mockResolvedValue([
+
+    // 1) PLAN_A (Pay-As-You-Go, ৳0/mo) -> no fake monthly subscription receipt
+    mockPrisma.customerSubscription.findMany.mockResolvedValueOnce([
       {
         id: "sub-plan-a-1",
         customerId: "cust-prof-1",
@@ -299,36 +390,59 @@ describe("Track A — Customer Assets API", () => {
         createdAt: startDate,
         plan: {
           code: "PLAN_A",
-          name: "Plan A — 8-Hour Daily",
+          name: "Pay-As-You-Go (On-Demand)",
           arrivalSlaMinutes: null,
+          monthlyPriceBdt: 0,
+          slaSummary: "On-Demand Scheduling (08:00–17:00)",
         },
       },
     ]);
 
-    const res = await request(app)
+    const resA = await request(app)
       .get("/api/customers/invoices")
       .set("Authorization", `Bearer ${customerToken}`);
 
-    expect(res.status).toBe(200);
-    expect(res.body.outstandingBalance).toBe(0);
-    expect(res.body.activePlan).toEqual({
+    expect(resA.status).toBe(200);
+    expect(resA.body.outstandingBalance).toBe(0);
+    expect(resA.body.activePlan).toEqual({
       tier: "PLAN_A",
-      name: "Plan A — 8-Hour Daily",
-      slaLabel: "Standard Operational Window",
+      name: "Pay-As-You-Go (On-Demand)",
+      slaLabel: "On-Demand Scheduling (08:00–17:00)",
       status: "ACTIVE",
     });
-    expect(res.body.invoices).toHaveLength(1);
-    expect(res.body.invoices[0]).toMatchObject({
+    expect(resA.body.invoices).toHaveLength(0);
+
+    // 2) PLAN_B (Office Care AMC, ৳3,500 + 5% VAT = ৳3,675)
+    mockPrisma.customerSubscription.findMany.mockResolvedValueOnce([
+      {
+        id: "sub-plan-b-1",
+        customerId: "cust-prof-1",
+        status: "ACTIVE",
+        startDate,
+        createdAt: startDate,
+        plan: {
+          code: "PLAN_B",
+          name: "Office Care (Monthly AMC)",
+          arrivalSlaMinutes: null,
+          monthlyPriceBdt: 3500,
+          slaSummary: "08:00–17:00 Scheduled Window (1 Preventive Checkup/mo)",
+        },
+      },
+    ]);
+
+    const resB = await request(app)
+      .get("/api/customers/invoices")
+      .set("Authorization", `Bearer ${customerToken}`);
+
+    expect(resB.status).toBe(200);
+    expect(resB.body.invoices).toHaveLength(1);
+    expect(resB.body.invoices[0]).toMatchObject({
       type: "SUBSCRIPTION",
-      planCode: "PLAN_A",
-      subtotal: 1200,
-      vatAmount: 60,
-      totalAmount: 1260,
+      planCode: "PLAN_B",
+      subtotal: 3500,
+      vatAmount: 175,
+      totalAmount: 3675,
       status: "PAID",
-    });
-    expect(mockPrisma.invoice.findMany).toHaveBeenCalledWith({
-      where: { customerId: "cust-prof-1" },
-      orderBy: { createdAt: "desc" },
     });
   });
 });

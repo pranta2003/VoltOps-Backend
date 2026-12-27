@@ -90,19 +90,19 @@ describe("Track B — Work Orders, State Machine & Sign-Off API", () => {
     });
     mockPrisma.customerSubscription.findFirst.mockResolvedValue({
       id: "sub-1",
-      plan: { code: "PLAN_B", arrivalSlaMinutes: 40 },
+      plan: { code: "PLAN_C", arrivalSlaMinutes: 40 },
       customIncludedVisits: null,
       customArrivalSlaMinutes: null,
-      visitAllowance: { id: "va-1", remainingVisits: 5 },
+      visitAllowance: { id: "va-1", remainingVisits: 8 },
     });
-    mockPrisma.visitAllowance.update.mockResolvedValue({ id: "va-1", remainingVisits: 4 });
+    mockPrisma.visitAllowance.update.mockResolvedValue({ id: "va-1", remainingVisits: 7 });
     mockPrisma.visitUsageLedger.findUnique.mockResolvedValue(null);
     mockPrisma.workOrder.create.mockResolvedValue({
       id: "wo-1",
       orderNumber: "WO-2001",
       serviceRequestId: "sr-1",
       status: "UNASSIGNED",
-      planCodeSnapshot: "PLAN_B",
+      planCodeSnapshot: "PLAN_C",
       slaDeadline: new Date("2026-12-04T10:40:00.000Z"),
     });
     mockPrisma.visitUsageLedger.create.mockResolvedValue({ id: "led-1" });
@@ -134,6 +134,51 @@ describe("Track B — Work Orders, State Machine & Sign-Off API", () => {
     expect(mockPrisma.serviceRequest.update).toHaveBeenCalledWith({
       where: { id: "sr-1" },
       data: { status: "CONVERTED" },
+    });
+  });
+
+  it("converts a PLAN_A (Pay-As-You-Go) ServiceRequest without visit exhaustion block (201)", async () => {
+    mockPrisma.serviceRequest.findUnique.mockResolvedValue({
+      id: "sr-payg",
+      trackingNumber: "SR-1099",
+      customerId: "cust-payg",
+      category: "Electrical and power systems",
+      priority: "MEDIUM",
+      status: "NEW",
+      workOrder: null,
+    });
+    mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+      id: "sub-payg",
+      plan: { code: "PLAN_A", arrivalSlaMinutes: null },
+      customIncludedVisits: null,
+      customArrivalSlaMinutes: null,
+      visitAllowance: { id: "va-payg", remainingVisits: 0 },
+    });
+    mockPrisma.visitAllowance.update.mockResolvedValue({ id: "va-payg", consumedVisits: 1, remainingVisits: 0 });
+    mockPrisma.visitUsageLedger.findUnique.mockResolvedValue(null);
+    mockPrisma.workOrder.create.mockResolvedValue({
+      id: "wo-payg",
+      orderNumber: "WO-2099",
+      serviceRequestId: "sr-payg",
+      status: "UNASSIGNED",
+      planCodeSnapshot: "PLAN_A",
+      slaDeadline: null,
+    });
+    mockPrisma.visitUsageLedger.create.mockResolvedValue({ id: "led-payg" });
+    mockPrisma.serviceRequest.update.mockResolvedValue({ id: "sr-payg", status: "CONVERTED" });
+
+    const res = await request(app)
+      .post("/api/work-orders")
+      .set("Authorization", `Bearer ${dispatcherToken}`)
+      .send({ serviceRequestId: "sr-payg" });
+
+    expect(res.status).toBe(201);
+    expect(res.body.workOrder.planCodeSnapshot).toBe("PLAN_A");
+    expect(mockPrisma.visitAllowance.update).toHaveBeenCalledWith({
+      where: { id: "va-payg" },
+      data: {
+        consumedVisits: { increment: 1 },
+      },
     });
   });
 

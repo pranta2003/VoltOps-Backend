@@ -237,11 +237,12 @@ export async function createWorkOrderFromRequest(
         );
       }
 
+      const isPayAsYouGo = activeSub.plan.code === "PLAN_A";
       const isPlanDOverride =
         activeSub.plan.code === "PLAN_D" &&
         activeSub.customIncludedVisits === null;
 
-      if (!isPlanDOverride) {
+      if (!isPayAsYouGo && !isPlanDOverride) {
         if (!activeSub.visitAllowance || activeSub.visitAllowance.remainingVisits <= 0) {
           throw new HttpError(
             403,
@@ -254,6 +255,13 @@ export async function createWorkOrderFromRequest(
           data: {
             consumedVisits: { increment: 1 },
             remainingVisits: { decrement: 1 },
+          },
+        });
+      } else if (isPayAsYouGo && activeSub.visitAllowance) {
+        await tx.visitAllowance.update({
+          where: { id: activeSub.visitAllowance.id },
+          data: {
+            consumedVisits: { increment: 1 },
           },
         });
       }

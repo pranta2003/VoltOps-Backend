@@ -264,63 +264,69 @@ describe("Pre-Defense Batch Fixes", () => {
   // 3. SSLCommerz Amount, ipn_url & Idempotent Card/Mobile Banking Callbacks
   // --------------------------------------------------------------------------
   describe("SSLCommerz Sandbox & Idempotency", () => {
-    it("sends 1260.00 BDT (1200 + 5% VAT), currency=BDT, and ipn_url for Plan A", async () => {
-      process.env.BACKEND_URL = "https://api.voltops.test";
-      mockPrisma.user.findUnique.mockResolvedValue({
-        name: "Cust One",
-        email: "cust@voltops.io",
-      });
+    it.each([
+      { plan: "PLAN_B", expectedTotal: "3675.00" },
+      { plan: "PLAN_C", expectedTotal: "8400.00" },
+    ])(
+      "sends $expectedTotal BDT (+5% VAT), currency=BDT, and ipn_url for $plan",
+      async ({ plan, expectedTotal }) => {
+        process.env.BACKEND_URL = "https://api.voltops.test";
+        mockPrisma.user.findUnique.mockResolvedValue({
+          name: "Cust One",
+          email: "cust@voltops.io",
+        });
 
-      let capturedBody = "";
-      const httpsSpy = vi
-        .spyOn(https, "request")
-        .mockImplementation(((_opts: unknown, cb?: (res: unknown) => void) => {
-          const req = new EventEmitter() as EventEmitter & {
-            write: (chunk: string) => void;
-            end: () => void;
-            destroy: () => void;
-          };
-          req.write = (chunk: string) => {
-            capturedBody += chunk;
-          };
-          req.destroy = vi.fn();
-          req.end = () => {
-            const res = new EventEmitter() as EventEmitter & { statusCode: number };
-            res.statusCode = 200;
-            if (cb) cb(res);
-            res.emit(
-              "data",
-              Buffer.from(
-                JSON.stringify({
-                  status: "SUCCESS",
-                  GatewayPageURL: "https://sandbox.sslcommerz.com/EasyCheckOut/abc",
-                })
-              )
-            );
-            res.emit("end");
-          };
-          return req as unknown as ReturnType<typeof https.request>;
-        }) as typeof https.request);
+        let capturedBody = "";
+        const httpsSpy = vi
+          .spyOn(https, "request")
+          .mockImplementation(((_opts: unknown, cb?: (res: unknown) => void) => {
+            const req = new EventEmitter() as EventEmitter & {
+              write: (chunk: string) => void;
+              end: () => void;
+              destroy: () => void;
+            };
+            req.write = (chunk: string) => {
+              capturedBody += chunk;
+            };
+            req.destroy = vi.fn();
+            req.end = () => {
+              const res = new EventEmitter() as EventEmitter & { statusCode: number };
+              res.statusCode = 200;
+              if (cb) cb(res);
+              res.emit(
+                "data",
+                Buffer.from(
+                  JSON.stringify({
+                    status: "SUCCESS",
+                    GatewayPageURL: "https://sandbox.sslcommerz.com/EasyCheckOut/abc",
+                  })
+                )
+              );
+              res.emit("end");
+            };
+            return req as unknown as ReturnType<typeof https.request>;
+          }) as typeof https.request);
 
-      const res = await request(app)
-        .post("/api/customers/subscription/sslcommerz/init")
-        .set("Authorization", `Bearer ${customerToken}`)
-        .send({ plan: "PLAN_A", billingCycle: "monthly" });
+        const res = await request(app)
+          .post("/api/customers/subscription/sslcommerz/init")
+          .set("Authorization", `Bearer ${customerToken}`)
+          .send({ plan, billingCycle: "monthly" });
 
-      expect(res.status).toBe(200);
-      const sentParams = new URLSearchParams(capturedBody);
-      expect(sentParams.get("total_amount")).toBe("1260.00");
-      expect(sentParams.get("currency")).toBe("BDT");
-      expect(sentParams.get("ipn_url")).toContain(
-        "/api/customers/subscription/sslcommerz/ipn"
-      );
-      expect(sentParams.get("success_url")).toContain(
-        "/api/customers/subscription/sslcommerz/success"
-      );
-      expect(sentParams.get("value_a")).toBe("cust-user-1");
-      expect(sentParams.get("value_b")).toBe("PLAN_A");
-      httpsSpy.mockRestore();
-    });
+        expect(res.status).toBe(200);
+        const sentParams = new URLSearchParams(capturedBody);
+        expect(sentParams.get("total_amount")).toBe(expectedTotal);
+        expect(sentParams.get("currency")).toBe("BDT");
+        expect(sentParams.get("ipn_url")).toContain(
+          "/api/customers/subscription/sslcommerz/ipn"
+        );
+        expect(sentParams.get("success_url")).toContain(
+          "/api/customers/subscription/sslcommerz/success"
+        );
+        expect(sentParams.get("value_a")).toBe("cust-user-1");
+        expect(sentParams.get("value_b")).toBe(plan);
+        httpsSpy.mockRestore();
+      }
+    );
 
     it("activates subscription once when both success (Card) and IPN (Mobile Banking) fire for same tran_id", async () => {
       process.env.FRONTEND_URL = "https://voltops-frontend.vercel.app";
@@ -329,18 +335,18 @@ describe("Pre-Defense Batch Fixes", () => {
         contactPerson: "Cust One",
       });
       mockPrisma.coveragePlan.findUnique.mockResolvedValue({
-        id: "plan-a",
-        code: "PLAN_A",
-        name: "Plan A — 8-Hour Daily",
-        coverageWindow: "Sun–Thu",
-        includedVisits: 15,
+        id: "plan-b",
+        code: "PLAN_B",
+        name: "Office Care (Monthly AMC)",
+        coverageWindow: "08:00–17:00",
+        includedVisits: 4,
         arrivalSlaMinutes: null,
       });
       mockPrisma.customerSubscription.updateMany.mockResolvedValue({ count: 0 });
       mockPrisma.customerSubscription.create.mockResolvedValue({
         id: "sub-new-1",
         status: "ACTIVE",
-        plan: { code: "PLAN_A" },
+        plan: { code: "PLAN_B" },
       });
 
       // First callback: browser success POST (Card)
@@ -354,13 +360,13 @@ describe("Pre-Defense Batch Fixes", () => {
           status: "VALID",
           card_type: "VISA-Dutch Bangla",
           value_a: "cust-user-1",
-          value_b: "PLAN_A",
+          value_b: "PLAN_B",
           value_c: "monthly",
         });
 
       expect(successRes.status).toBe(302);
       expect(successRes.headers.location).toBe(
-        "https://voltops-frontend.vercel.app/customer?payment=success&plan=PLAN_A&tran_id=VOLT-IDEM-001"
+        "https://voltops-frontend.vercel.app/customer?payment=success&plan=PLAN_B&tran_id=VOLT-IDEM-001"
       );
       expect(mockPrisma.customerSubscription.create).toHaveBeenCalledTimes(1);
 
@@ -380,7 +386,7 @@ describe("Pre-Defense Batch Fixes", () => {
           status: "VALIDATED",
           card_type: "BKASH-BKash",
           value_a: "cust-user-1",
-          value_b: "PLAN_A",
+          value_b: "PLAN_B",
           value_c: "monthly",
         });
 
