@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import {
   AssignmentAction,
   InvoiceStatus,
+  LeaveRequestStatus,
   PrismaClient,
   Role,
   ServiceRequestPriority,
@@ -32,6 +33,31 @@ import {
 } from "../services/customerContactSanitizer";
 
 const prisma = new PrismaClient();
+
+async function hasActiveApprovedLeave(
+  tx: { leaveRequest?: { findFirst?: (...args: any[]) => Promise<any> } },
+  technicianId: string,
+  now: Date
+): Promise<boolean> {
+  if (typeof tx.leaveRequest?.findFirst !== "function") {
+    return false;
+  }
+  const startOfToday = new Date(now);
+  startOfToday.setUTCHours(0, 0, 0, 0);
+  const endOfToday = new Date(now);
+  endOfToday.setUTCHours(23, 59, 59, 999);
+
+  const activeLeave = await tx.leaveRequest.findFirst({
+    where: {
+      technicianId,
+      status: LeaveRequestStatus.APPROVED,
+      startDate: { lte: endOfToday },
+      endDate: { gte: startOfToday },
+    },
+    select: { id: true },
+  });
+  return Boolean(activeLeave);
+}
 
 function mapWorkOrderStatusToServiceRequestStatus(
   status: WorkOrderStatus
@@ -112,6 +138,7 @@ export async function listWorkOrders(
               category: true,
               priority: true,
               facilityAddress: true,
+              zone: true,
               contactPhone: true,
             },
           },
@@ -364,9 +391,9 @@ export async function assignWorkOrder(
       const workOrder = await tx.workOrder.findUnique({
         where: { id },
         include: {
-          serviceRequest: { select: { facilityAddress: true } },
+          serviceRequest: { select: { facilityAddress: true, zone: true } },
           customer: { select: { userId: true } },
-          assignedTechnician: { select: { userId: true } },
+          assignedTechnician: { select: { id: true, userId: true, status: true } },
         },
       });
       if (!workOrder) {
@@ -403,7 +430,9 @@ export async function assignWorkOrder(
         );
       }
 
+      const previousTechnicianId = workOrder.assignedTechnicianId ?? null;
       const previousTechUserId = workOrder.assignedTechnician?.userId ?? null;
+      const previousTechStatus = workOrder.assignedTechnician?.status ?? null;
       const action = workOrder.assignedTechnicianId
         ? AssignmentAction.REASSIGNED
         : AssignmentAction.ASSIGNED;
@@ -416,6 +445,50 @@ export async function assignWorkOrder(
           status: WorkOrderStatus.ASSIGNED,
         },
       });
+
+      if (typeof tx.technicianProfile?.update === "function") {
+        await Promise.resolve(
+          tx.technicianProfile.update({
+            where: { id: technician.id },
+            data: { status: TechnicianStatus.ON_JOB },
+          })
+        ).catch(() => {});
+      }
+
+      if (
+        previousTechnicianId &&
+        previousTechnicianId !== technician.id &&
+        typeof tx.workOrder?.count === "function" &&
+        typeof tx.technicianProfile?.update === "function"
+      ) {
+        const prevRemainingActive = await tx.workOrder.count({
+          where: {
+            id: { not: workOrder.id },
+            assignedTechnicianId: previousTechnicianId,
+            status: {
+              notIn: [WorkOrderStatus.COMPLETED, WorkOrderStatus.CANCELLED],
+            },
+          },
+        });
+        if (
+          prevRemainingActive === 0 &&
+          previousTechStatus !== TechnicianStatus.ON_LEAVE
+        ) {
+          const prevOnLeave = await hasActiveApprovedLeave(
+            tx,
+            previousTechnicianId,
+            new Date()
+          );
+          if (!prevOnLeave) {
+            await Promise.resolve(
+              tx.technicianProfile.update({
+                where: { id: previousTechnicianId },
+                data: { status: TechnicianStatus.AVAILABLE },
+              })
+            ).catch(() => {});
+          }
+        }
+      }
 
       if (workOrder.serviceRequestId) {
         await tx.serviceRequest.update({
@@ -493,6 +566,11 @@ export async function assignWorkOrder(
       assignedTechnicianId: result.workOrder.assignedTechnicianId,
       action: result.action,
     });
+    emitToRole("dispatcher", "technician:availability-changed", {
+      technicianId: result.workOrder.assignedTechnicianId,
+      status: "BUSY",
+      workOrderId: result.workOrder.id,
+    });
 
     return res.json({ workOrder: result.workOrder });
   } catch (err) {
@@ -526,7 +604,7 @@ export async function updateWorkOrderStatus(
       where: { id },
       include: {
         customer: { select: { userId: true } },
-        assignedTechnician: { select: { userId: true } },
+        assignedTechnician: { select: { userId: true, status: true } },
       },
     });
 
@@ -622,13 +700,23 @@ export async function updateWorkOrderStatus(
               },
             },
           });
-          if (otherActive === 0) {
-            await tx.technicianProfile
-              .update({
-                where: { id: workOrder.assignedTechnicianId },
-                data: { status: TechnicianStatus.AVAILABLE },
-              })
-              .catch(() => {});
+          if (
+            otherActive === 0 &&
+            workOrder.assignedTechnician?.status !== TechnicianStatus.ON_LEAVE
+          ) {
+            const onLeaveToday = await hasActiveApprovedLeave(
+              tx,
+              workOrder.assignedTechnicianId,
+              now
+            );
+            if (!onLeaveToday) {
+              await Promise.resolve(
+                tx.technicianProfile.update({
+                  where: { id: workOrder.assignedTechnicianId },
+                  data: { status: TechnicianStatus.AVAILABLE },
+                })
+              ).catch(() => {});
+            }
           }
         }
       }
@@ -886,7 +974,7 @@ export async function signOffWorkOrder(
         include: {
           completionReport: true,
           assignedTechnician: {
-            select: { userId: true },
+            select: { userId: true, status: true },
           },
           customer: {
             select: {
@@ -1067,13 +1155,23 @@ export async function signOffWorkOrder(
             },
           },
         });
-        if (remainingActive === 0) {
-          await tx.technicianProfile
-            .update({
-              where: { id: workOrder.assignedTechnicianId },
-              data: { status: TechnicianStatus.AVAILABLE },
-            })
-            .catch(() => {});
+        if (
+          remainingActive === 0 &&
+          workOrder.assignedTechnician?.status !== TechnicianStatus.ON_LEAVE
+        ) {
+          const onLeaveToday = await hasActiveApprovedLeave(
+            tx,
+            workOrder.assignedTechnicianId,
+            now
+          );
+          if (!onLeaveToday) {
+            await Promise.resolve(
+              tx.technicianProfile.update({
+                where: { id: workOrder.assignedTechnicianId },
+                data: { status: TechnicianStatus.AVAILABLE },
+              })
+            ).catch(() => {});
+          }
         }
       }
 
@@ -1128,6 +1226,12 @@ export async function signOffWorkOrder(
       orderNumber: result.workOrder.orderNumber,
       status: result.workOrder.status,
     });
+    if (result.workOrder.assignedTechnicianId) {
+      emitToRole("dispatcher", "technician:availability-changed", {
+        technicianId: result.workOrder.assignedTechnicianId,
+        workOrderId: result.workOrder.id,
+      });
+    }
 
     await onWorkOrderCompleted(result.workOrder);
 

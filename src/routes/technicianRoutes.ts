@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   listTechnicians,
+  getTechnicianAvailability,
   getMyTechnicianProfile,
   updateMyTechnicianStatus,
   createTechnicianPassport,
@@ -12,7 +13,13 @@ import { authorize } from "../middleware/authorize";
 
 const router = Router();
 
-// Only staff who dispatch/manage jobs can see the full technician list.
+// Only staff who dispatch/manage jobs can see the full technician list & live availability.
+router.get(
+  "/availability",
+  requireAuth,
+  authorize("ADMIN", "DISPATCHER"),
+  getTechnicianAvailability
+);
 router.get("/", requireAuth, authorize("ADMIN", "DISPATCHER"), listTechnicians);
 router.post("/", requireAuth, authorize("ADMIN", "DISPATCHER"), createTechnicianPassport);
 router.patch("/:id/passport", requireAuth, authorize("ADMIN", "DISPATCHER"), updateTechnicianPassport);

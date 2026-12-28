@@ -1,4 +1,5 @@
 import { PrismaClient, TechnicianStatus, WorkOrderStatus } from "@prisma/client";
+import { resolveZoneFromContext } from "../constants/zones";
 
 export interface MatchingCandidateInput {
   technicianId: string;
@@ -18,6 +19,7 @@ export interface MatchingContext {
   requiredCategory: string;
   customerHub: string;
   facilityAddress?: string;
+  zone?: string | null;
   requireValidCertification?: boolean;
   now?: Date;
 }
@@ -144,18 +146,30 @@ export function scoreTechnicianCandidate(
   const certBonus = hasValidCert ? 4 : 0;
   const skillScore = Math.min(40, 32 + extraSkillsBonus + certBonus);
 
-  // 2. Hub proximity (35%)
+  // 2. Hub / Zone proximity (35%)
   const branchNorm = normalize(candidate.branch);
   const areaNorm = normalize(candidate.currentArea);
   const hubNorm = normalize(context.customerHub);
   const addressNorm = normalize(context.facilityAddress);
+  const resolvedZoneNorm = normalize(
+    resolveZoneFromContext({
+      zone: context.zone,
+      facilityAddress: context.facilityAddress,
+      customerHub: context.customerHub,
+    })
+  );
 
   let proximityScore = 5;
-  if (branchNorm && hubNorm && branchNorm === hubNorm) {
+  if (
+    (branchNorm && hubNorm && branchNorm === hubNorm) ||
+    (resolvedZoneNorm &&
+      (areaNorm === resolvedZoneNorm || branchNorm === resolvedZoneNorm))
+  ) {
     proximityScore = 35;
   } else if (
     (areaNorm && hubNorm && areaNorm.includes(hubNorm)) ||
-    (branchNorm && addressNorm && addressNorm.includes(branchNorm))
+    (branchNorm && addressNorm && addressNorm.includes(branchNorm)) ||
+    (areaNorm && addressNorm && addressNorm.includes(areaNorm))
   ) {
     proximityScore = 20;
   }
@@ -271,7 +285,7 @@ export async function findMatchingTechniciansForWorkOrder(
     where: { id: workOrderId },
     include: {
       customer: { select: { hub: true } },
-      serviceRequest: { select: { facilityAddress: true } },
+      serviceRequest: { select: { facilityAddress: true, zone: true } },
     },
   });
 
@@ -320,6 +334,7 @@ export async function findMatchingTechniciansForWorkOrder(
     requiredCategory: workOrder.category,
     customerHub: workOrder.customer.hub,
     facilityAddress: workOrder.serviceRequest.facilityAddress,
+    zone: workOrder.serviceRequest.zone,
     requireValidCertification: options.requireValidCertification ?? false,
   };
 

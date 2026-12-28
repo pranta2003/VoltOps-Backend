@@ -14,6 +14,8 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 import { CANONICAL_TRADES } from "../constants/trades";
+import { normalizeZoneName } from "../constants/zones";
+import { queryZoneTradeAvailability } from "../services/availabilityService";
 import {
   createNotificationIfNotSelf,
   notifyUsersByRole,
@@ -54,6 +56,14 @@ export async function listTechnicians(
       };
     }
 
+    if (typeof req.query.zone === "string" && req.query.zone.trim()) {
+      const resolvedZone = normalizeZoneName(req.query.zone) ?? req.query.zone.trim();
+      where.OR = [
+        { currentArea: { equals: resolvedZone, mode: "insensitive" } },
+        { branch: { equals: resolvedZone, mode: "insensitive" } },
+      ];
+    }
+
     if (req.query.verified === "true") {
       where.verificationStatus = VerificationStatus.VERIFIED;
     } else if (req.query.verified === "false") {
@@ -79,6 +89,39 @@ export async function listTechnicians(
       ...buildPaginatedResponse(technicians, total, page, limit),
       technicians,
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// GET /api/technicians/availability (DISPATCHER / ADMIN)
+// ----------------------------------------------------------------------------
+export async function getTechnicianAvailability(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const zone = typeof req.query.zone === "string" ? req.query.zone : null;
+    const trade = typeof req.query.trade === "string" ? req.query.trade : null;
+    const serviceRequestId =
+      typeof req.query.serviceRequestId === "string"
+        ? req.query.serviceRequestId.trim() || null
+        : null;
+    const workOrderId =
+      typeof req.query.workOrderId === "string"
+        ? req.query.workOrderId.trim() || null
+        : null;
+
+    const result = await queryZoneTradeAvailability(prisma, {
+      zone,
+      trade,
+      serviceRequestId,
+      workOrderId,
+    });
+
+    return res.status(200).json(result);
   } catch (err) {
     next(err);
   }

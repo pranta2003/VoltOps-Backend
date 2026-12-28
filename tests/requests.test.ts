@@ -255,4 +255,83 @@ describe("Track A — Service Requests & Triage API", () => {
       "Replaced AVR and tested under load."
     );
   });
+
+  it("persists explicit zone on POST /api/requests (201)", async () => {
+    mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+    mockPrisma.serviceRequest.findFirst.mockResolvedValue(null);
+    mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+      id: "sub-payg",
+      plan: { code: "PLAN_A" },
+      customIncludedVisits: null,
+      visitAllowance: { remainingVisits: 0 },
+    });
+    mockPrisma.serviceRequest.create.mockResolvedValue({
+      id: "sr-zone-1",
+      trackingNumber: "SR-3001",
+      category: "CCTV and security",
+      priority: "HIGH",
+      facilityAddress: "Plot 12, Sony Square, Dhaka",
+      zone: "Mirpur 1",
+    });
+
+    const res = await request(app)
+      .post("/api/requests")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({
+        category: "CCTV and security",
+        problemTitle: "Lobby camera offline",
+        problemDescription: "Entrance dome camera lost PoE link.",
+        priority: "HIGH",
+        facilityAddress: "Plot 12, Sony Square, Dhaka",
+        zone: "mirpur-1",
+      });
+
+    expect(res.status).toBe(201);
+    expect(mockPrisma.serviceRequest.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          zone: "Mirpur 1",
+        }),
+      })
+    );
+  });
+
+  it("infers zone from facilityAddress when zone is omitted on POST /api/requests (201)", async () => {
+    mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-prof-1" });
+    mockPrisma.serviceRequest.findFirst.mockResolvedValue(null);
+    mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+      id: "sub-payg",
+      plan: { code: "PLAN_A" },
+      customIncludedVisits: null,
+      visitAllowance: { remainingVisits: 0 },
+    });
+    mockPrisma.serviceRequest.create.mockResolvedValue({
+      id: "sr-zone-2",
+      trackingNumber: "SR-3002",
+      category: "AC, HVAC, and cooling",
+      priority: "MEDIUM",
+      facilityAddress: "House 18, Stadium Area, Mirpur 2, Dhaka",
+      zone: "Mirpur 2",
+    });
+
+    const res = await request(app)
+      .post("/api/requests")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({
+        category: "AC, HVAC, and cooling",
+        problemTitle: "Split AC not cooling",
+        problemDescription: "Office floor 2 split AC blowing warm air.",
+        priority: "MEDIUM",
+        facilityAddress: "House 18, Stadium Area, Mirpur 2, Dhaka",
+      });
+
+    expect(res.status).toBe(201);
+    expect(mockPrisma.serviceRequest.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          zone: "Mirpur 2",
+        }),
+      })
+    );
+  });
 });
