@@ -132,6 +132,8 @@ model TechnicianProfile {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@index([branch, status])
+  @@index([currentArea])
   @@map("technician_profiles")
 }
 
@@ -396,6 +398,7 @@ model ServiceRequest {
   priority           ServiceRequestPriority @default(MEDIUM)
   status             ServiceRequestStatus   @default(NEW)
   facilityAddress    String
+  zone               String?                // Optional canonical service zone (e.g. "Mirpur 1", "Mirpur 2")
   contactPhone       String?
   idempotencyKey     String?                @unique
   createdAt          DateTime               @default(now())

@@ -8,6 +8,7 @@ import {
 } from "@prisma/client";
 import { z } from "zod";
 import { canonicalTradeSchema } from "../constants/trades";
+import { normalizeZoneName, resolveZoneFromContext } from "../constants/zones";
 import { HYBRID_PLANS_BY_CODE } from "../constants/pricingCatalog";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 import { notifyUsersByRole } from "../services/notificationService";
@@ -116,6 +117,10 @@ export const createServiceRequestSchema = z.object({
   problemDescription: z.string().min(5).max(2000),
   priority: z.nativeEnum(ServiceRequestPriority).default(ServiceRequestPriority.MEDIUM),
   facilityAddress: z.string().min(3).max(300),
+  zone: z.preprocess(
+    emptyStringToUndefined,
+    z.string().trim().max(120).nullable().optional()
+  ),
   preferredTimeWindow: z.preprocess(
     emptyStringToUndefined,
     z.string().trim().max(120).nullable().optional()
@@ -279,6 +284,11 @@ export async function createServiceRequest(
       100 + Math.random() * 900
     )}`;
 
+    const resolvedZone = resolveZoneFromContext({
+      zone: req.body.zone,
+      facilityAddress: req.body.facilityAddress,
+    });
+
     const serviceRequest = await prisma.serviceRequest.create({
       data: {
         trackingNumber,
@@ -290,6 +300,7 @@ export async function createServiceRequest(
         priority: req.body.priority,
         status: ServiceRequestStatus.NEW,
         facilityAddress: req.body.facilityAddress,
+        zone: resolvedZone,
         contactPhone: req.body.contactPhone ?? null,
         idempotencyKey: req.body.idempotencyKey ?? null,
       },
@@ -349,6 +360,10 @@ export async function listServiceRequests(
     }
     if (req.query.category) {
       where.category = String(req.query.category);
+    }
+    if (typeof req.query.zone === "string" && req.query.zone.trim()) {
+      const normalizedZone = normalizeZoneName(req.query.zone) ?? req.query.zone.trim();
+      where.zone = { equals: normalizedZone, mode: "insensitive" };
     }
 
     const [requests, total] = await Promise.all([

@@ -28,6 +28,7 @@ import {
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { HYBRID_PLANS } from "../src/constants/pricingCatalog";
+import { seedDemoZoneRoster } from "./seedZones";
 
 const prisma = new PrismaClient();
 
@@ -481,11 +482,22 @@ async function main() {
     }
   }
 
+  // --- Live Zone + Trade Demo Roster (Mirpur 1 & Mirpur 2: 42 techs, 14 active WOs) ---
+  const zoneSummary = await seedDemoZoneRoster(prisma, {
+    adminId: admin.id,
+    dispatcherId: dispatcher.id,
+    passwordHash,
+  });
+
   console.log("Seed complete. Test accounts (all use password: password123):");
   console.log(`  Admin:      ${admin.email}`);
   console.log(`  Dispatcher: ${dispatcher.email}`);
   console.log(`  Technician: ${technicianUser.email}`);
   console.log(`  Customer:   ${customer.email}`);
+  console.log(
+    `  Demo Zones: ${zoneSummary.techniciansSeeded} Mirpur technicians, ${zoneSummary.activeWorkOrdersSeeded} active work orders`,
+    zoneSummary.byZone
+  );
 }
 
 main()

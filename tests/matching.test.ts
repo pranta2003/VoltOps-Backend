@@ -147,4 +147,48 @@ describe("Track B — Deterministic Technician Matching Engine", () => {
     });
     expect(top.explanation).toContain("Dispatcher confirmation is required");
   });
+
+  it("awards full 35 proximity points for exact Mirpur 1 zone match over Mirpur 2", () => {
+    const mirpurCandidates: MatchingCandidateInput[] = [
+      {
+        technicianId: "tech-m2",
+        userId: "u-m2",
+        name: "Mirpur 2 Tech",
+        employeeId: "TECH-M2-CCTV-02",
+        branch: "Mirpur 2",
+        currentArea: "Mirpur 2",
+        status: TechnicianStatus.AVAILABLE,
+        isActive: true,
+        skills: ["CCTV and security"],
+        certifications: [{ name: "CCTV Cert", expiryDate: futureDate }],
+        activeWorkOrdersCount: 0,
+      },
+      {
+        technicianId: "tech-m1",
+        userId: "u-m1",
+        name: "Mirpur 1 Tech",
+        employeeId: "TECH-M1-CCTV-02",
+        branch: "Mirpur 1",
+        currentArea: "Mirpur 1",
+        status: TechnicianStatus.AVAILABLE,
+        isActive: true,
+        skills: ["CCTV and security"],
+        certifications: [{ name: "CCTV Cert", expiryDate: futureDate }],
+        activeWorkOrdersCount: 0,
+      },
+    ];
+
+    const ranked = rankTechnicianCandidates(mirpurCandidates, {
+      requiredCategory: "CCTV and security",
+      customerHub: "Dhaka",
+      facilityAddress: "Sony Square Commercial Complex, Mirpur 1, Dhaka",
+      zone: "Mirpur 1",
+      now,
+    });
+
+    expect(ranked[0].technicianId).toBe("tech-m1");
+    expect(ranked[0].scoreBreakdown.proximityScore).toBe(35);
+    expect(ranked[1].technicianId).toBe("tech-m2");
+    expect(ranked[1].scoreBreakdown.proximityScore).toBe(5);
+  });
 });

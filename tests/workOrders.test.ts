@@ -22,9 +22,14 @@ const mockPrisma = vi.hoisted(() => {
       findUnique: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      count: vi.fn(),
     },
     technicianProfile: {
       findUnique: vi.fn(),
+      update: vi.fn(),
+    },
+    leaveRequest: {
+      findFirst: vi.fn(),
     },
     workOrderAssignmentHistory: {
       create: vi.fn(),
@@ -285,5 +290,123 @@ describe("Track B — Work Orders, State Machine & Sign-Off API", () => {
       where: { id: "sr-1" },
       data: { status: "CANCELLED" },
     });
+  });
+
+  it("assignWorkOrder immediately marks assigned technician ON_JOB and releases previous technician to AVAILABLE when idle", async () => {
+    mockPrisma.workOrder.findUnique.mockResolvedValue({
+      id: "wo-reassign-1",
+      orderNumber: "WO-2101",
+      serviceRequestId: "sr-2101",
+      category: "CCTV and security",
+      priority: "HIGH",
+      status: "ASSIGNED",
+      assignedTechnicianId: "tech-prev",
+      serviceRequest: { facilityAddress: "Mirpur 1, Dhaka", zone: "Mirpur 1" },
+      customer: { userId: "user-cust-1" },
+      assignedTechnician: {
+        id: "tech-prev",
+        userId: "u-tech-prev",
+        status: "ON_JOB",
+      },
+    });
+    mockPrisma.technicianProfile.findUnique.mockResolvedValue({
+      id: "tech-new",
+      status: "AVAILABLE",
+      user: { id: "u-tech-new", name: "Rashedul Haque", isActive: true },
+    });
+    mockPrisma.workOrder.update.mockResolvedValue({
+      id: "wo-reassign-1",
+      orderNumber: "WO-2101",
+      status: "ASSIGNED",
+      assignedTechnicianId: "tech-new",
+    });
+    mockPrisma.technicianProfile.update.mockResolvedValue({});
+    mockPrisma.workOrder.count.mockResolvedValue(0);
+    mockPrisma.leaveRequest.findFirst.mockResolvedValue(null);
+    mockPrisma.serviceRequest.update.mockResolvedValue({});
+    mockPrisma.workOrderAssignmentHistory.create.mockResolvedValue({});
+    mockPrisma.notification.create.mockResolvedValue({});
+
+    const res = await request(app)
+      .patch("/api/work-orders/wo-reassign-1/assign")
+      .set("Authorization", `Bearer ${dispatcherToken}`)
+      .send({ technicianId: "tech-new" });
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.technicianProfile.update).toHaveBeenCalledWith({
+      where: { id: "tech-new" },
+      data: { status: "ON_JOB" },
+    });
+    expect(mockPrisma.technicianProfile.update).toHaveBeenCalledWith({
+      where: { id: "tech-prev" },
+      data: { status: "AVAILABLE" },
+    });
+  });
+
+  it("signOffWorkOrder resets technician to AVAILABLE when remainingActive === 0 and no approved leave", async () => {
+    mockPrisma.workOrder.findUnique.mockResolvedValue({
+      id: "wo-signoff-1",
+      orderNumber: "WO-2102",
+      serviceRequestId: "sr-2102",
+      status: "WORK_COMPLETED_AWAITING_CONFIRMATION",
+      assignedTechnicianId: "tech-free",
+      assignedTechnician: { userId: "u-tech-free", status: "ON_JOB" },
+      completionReport: { id: "cr-2102" },
+      customer: { userId: "user-cust-1", user: { name: "Karim" } },
+    });
+    mockPrisma.workOrder.update.mockResolvedValue({
+      id: "wo-signoff-1",
+      orderNumber: "WO-2102",
+      status: "COMPLETED",
+      assignedTechnicianId: "tech-free",
+      dispatcherSignedOff: true,
+    });
+    mockPrisma.serviceRequest.update.mockResolvedValue({});
+    mockPrisma.workOrder.count.mockResolvedValue(0);
+    mockPrisma.leaveRequest.findFirst.mockResolvedValue(null);
+    mockPrisma.technicianProfile.update.mockResolvedValue({});
+    mockPrisma.notification.create.mockResolvedValue({});
+
+    const res = await request(app)
+      .post("/api/work-orders/wo-signoff-1/sign-off")
+      .set("Authorization", `Bearer ${dispatcherToken}`);
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.technicianProfile.update).toHaveBeenCalledWith({
+      where: { id: "tech-free" },
+      data: { status: "AVAILABLE" },
+    });
+  });
+
+  it("signOffWorkOrder preserves ON_LEAVE when technician has an active approved leave today", async () => {
+    mockPrisma.workOrder.findUnique.mockResolvedValue({
+      id: "wo-signoff-leave",
+      orderNumber: "WO-2103",
+      serviceRequestId: "sr-2103",
+      status: "WORK_COMPLETED_AWAITING_CONFIRMATION",
+      assignedTechnicianId: "tech-on-leave",
+      assignedTechnician: { userId: "u-tech-leave", status: "ON_JOB" },
+      completionReport: { id: "cr-2103" },
+      customer: { userId: "user-cust-1", user: { name: "Karim" } },
+    });
+    mockPrisma.workOrder.update.mockResolvedValue({
+      id: "wo-signoff-leave",
+      orderNumber: "WO-2103",
+      status: "COMPLETED",
+      assignedTechnicianId: "tech-on-leave",
+      dispatcherSignedOff: true,
+    });
+    mockPrisma.serviceRequest.update.mockResolvedValue({});
+    mockPrisma.workOrder.count.mockResolvedValue(0);
+    mockPrisma.leaveRequest.findFirst.mockResolvedValue({ id: "leave-today" });
+    mockPrisma.technicianProfile.update.mockResolvedValue({});
+    mockPrisma.notification.create.mockResolvedValue({});
+
+    const res = await request(app)
+      .post("/api/work-orders/wo-signoff-leave/sign-off")
+      .set("Authorization", `Bearer ${dispatcherToken}`);
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.technicianProfile.update).not.toHaveBeenCalled();
   });
 });

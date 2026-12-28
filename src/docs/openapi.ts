@@ -392,6 +392,12 @@ export const openApiSpec = {
                     maxLength: 300,
                     example: "Plot 14-18, Sector 3, Savar DEPZ, Dhaka",
                   },
+                  zone: {
+                    type: "string",
+                    maxLength: 120,
+                    example: "Mirpur 1",
+                    description: "Optional service zone (e.g. Mirpur 1, Mirpur 2); auto-inferred from facilityAddress if omitted.",
+                  },
                   contactPhone: { type: "string", example: "+880 1711-234567" },
                   assetId: { type: "string", description: "Optional CUID of an existing customer asset" },
                 },
@@ -980,9 +986,37 @@ export const openApiSpec = {
     "/api/technicians": {
       get: {
         tags: ["Technicians & Leave"],
-        summary: "[DISPATCHER / ADMIN] List technicians (filterable by status, trade, verified)",
+        summary: "[DISPATCHER / ADMIN] List technicians (filterable by zone, status, trade, verified)",
         security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "zone", in: "query", required: false, schema: { type: "string", example: "Mirpur 1" } },
+          { name: "trade", in: "query", required: false, schema: { type: "string", example: "CCTV and security" } },
+          { name: "status", in: "query", required: false, schema: { type: "string", example: "AVAILABLE" } },
+          { name: "verified", in: "query", required: false, schema: { type: "boolean" } },
+        ],
         responses: { "200": { description: "Paginated technician list" } },
+      },
+    },
+    "/api/technicians/availability": {
+      get: {
+        tags: ["Technicians & Leave"],
+        summary: "[DISPATCHER / ADMIN] Live Zone + Trade technician availability matching",
+        description:
+          "Returns live summary counts, recommended AVAILABLE technician ID, and grouped available/busy/onLeave arrays with active work order details.",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "zone", in: "query", required: false, schema: { type: "string", example: "Mirpur 1" } },
+          { name: "trade", in: "query", required: false, schema: { type: "string", example: "CCTV and security" } },
+          { name: "serviceRequestId", in: "query", required: false, schema: { type: "string" } },
+          { name: "workOrderId", in: "query", required: false, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": {
+            description:
+              "Live availability summary (totalCount, availableCount, busyCount, onLeaveCount), recommendedTechnicianId, available, busy, and onLeave arrays",
+          },
+          "403": { description: "Forbidden (DISPATCHER or ADMIN only)" },
+        },
       },
     },
     "/api/technicians/me": {
