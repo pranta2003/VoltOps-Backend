@@ -11,6 +11,11 @@ import {
 import { z } from "zod";
 import { canonicalTradeSchema } from "../constants/trades";
 import {
+  backfillCustomerWorkOrderInvoices,
+  computeInvoiceBreakdown,
+  generateInvoiceTransactionId,
+} from "../services/billingService";
+import {
   PLAN_BASE_PRICE_BY_CODE,
   PlanCode,
   getPlanSlaLabel,
@@ -1079,9 +1084,13 @@ export async function getCustomerInvoices(
       });
     }
 
+    // Self-heal any completed signed-off work orders missing an Invoice row
+    await backfillCustomerWorkOrderInvoices(prisma, customer.id);
+
     const [workOrderInvoices, subscriptions] = await Promise.all([
       prisma.invoice.findMany({
         where: { customerId: customer.id },
+        include: { items: true },
         orderBy: { createdAt: "desc" },
       }),
       prisma.customerSubscription.findMany({
@@ -1185,6 +1194,23 @@ export async function getCustomerInvoices(
 
     const formattedWorkOrderInvoices = workOrderInvoices.map((inv: any) => {
       const meta = inv.workOrderId ? workOrderMetaById.get(inv.workOrderId) : undefined;
+      const items = Array.isArray(inv.items)
+        ? inv.items.map((item: any) => ({
+            id: item.id,
+            description: item.description,
+            quantity: item.quantity,
+            unitPrice: Number(item.unitPrice),
+            lineTotal: Number(item.lineTotal),
+          }))
+        : [];
+      const breakdown = computeInvoiceBreakdown({
+        subtotal: inv.subtotal,
+        vatAmount: inv.vatAmount,
+        totalAmount: inv.totalAmount,
+        status: inv.status,
+        items,
+      });
+
       return {
         id: inv.id,
         invoiceNumber: inv.invoiceNumber,
@@ -1202,6 +1228,11 @@ export async function getCustomerInvoices(
         issuedAt: inv.issuedAt,
         paidAt: inv.paidAt,
         dueDate: inv.dueDate,
+        paymentMethod: inv.paymentMethod ?? null,
+        transactionId: inv.transactionId ?? null,
+        payerReference: inv.payerReference ?? null,
+        items,
+        breakdown,
         createdAt: inv.createdAt,
       };
     });
@@ -1226,6 +1257,7 @@ export async function getCustomerInvoices(
 
 const payInvoiceSchema = z.object({
   paymentMethod: z.enum(["BKASH", "NAGAD", "ROCKET", "SSLCOMMERZ"]),
+  payerReference: z.string().trim().max(120).optional(),
   transactionId: z.string().min(2).optional(),
 });
 
@@ -1269,18 +1301,24 @@ export async function payCustomerInvoice(
     }
 
     if (invoice.status === "PAID") {
-      return res.json({ invoice, alreadyPaid: true });
+      return res.status(409).json({
+        error: `Invoice ${invoice.invoiceNumber} is already paid.`,
+      });
     }
 
-    const { paymentMethod, transactionId } = parsed.data;
-    const txId = transactionId || `${paymentMethod}-${Date.now()}`;
+    const { paymentMethod, payerReference, transactionId } = parsed.data;
+    const txId = transactionId || generateInvoiceTransactionId(paymentMethod);
+    const paidAt = new Date();
 
     const updated = await prisma.$transaction(async (tx) => {
       const paid = await tx.invoice.update({
         where: { id },
         data: {
           status: "PAID",
-          paidAt: new Date(),
+          paidAt,
+          paymentMethod,
+          transactionId: txId,
+          payerReference: payerReference ?? null,
         },
       });
 
@@ -1294,14 +1332,27 @@ export async function payCustomerInvoice(
           targetEntity: invoice.invoiceNumber,
           targetId: invoice.id,
           severity: "INFO",
-          details: `Customer paid ৳${invoice.totalAmount} for Invoice ${invoice.invoiceNumber} via ${paymentMethod} (TX: ${txId})`,
+          details: `Customer paid ৳${invoice.totalAmount} for Invoice ${invoice.invoiceNumber} via ${paymentMethod}${payerReference ? ` (Ref: ${payerReference})` : ""} (TX: ${txId})`,
         },
       });
 
       return paid;
     });
 
-    return res.json({ invoice: updated, transactionId: txId });
+    return res.json({
+      invoice: updated,
+      transactionId: txId,
+      receipt: {
+        invoiceId: updated.id,
+        invoiceNumber: updated.invoiceNumber,
+        amountPaid: Number(invoice.totalAmount),
+        currency: invoice.currency ?? "BDT",
+        paymentMethod,
+        payerReference: payerReference ?? null,
+        transactionId: txId,
+        paidAt: updated.paidAt ?? paidAt,
+      },
+    });
   } catch (err) {
     next(err);
   }
