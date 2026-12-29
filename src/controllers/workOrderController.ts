@@ -21,7 +21,7 @@ import {
   InvalidWorkOrderTransitionError,
 } from "../services/workOrderStateMachine";
 import { onWorkOrderCompleted } from "../services/workOrderHooks";
-import { buildWorkOrderInvoiceDraft } from "../services/billingService";
+import { ensureWorkOrderInvoice } from "../services/billingService";
 import { emitToRole, emitToUser } from "../lib/socket";
 import {
   createNotificationIfNotSelf,
@@ -1071,64 +1071,15 @@ export async function signOffWorkOrder(
         },
       });
 
-      const invoiceDraft = buildWorkOrderInvoiceDraft({
+      // Unified single invoice creation path for Pay-As-You-Go labor + approved extra parts
+      await ensureWorkOrderInvoice(tx, {
+        id: workOrder.id,
         orderNumber: workOrder.orderNumber,
+        customerId: workOrder.customerId,
         planCodeSnapshot: workOrder.planCodeSnapshot,
         extraPartsCost: finalExtraPartsCost,
         extraPartsDescription: finalExtraPartsDescription,
       });
-
-      if (invoiceDraft.totalAmount > 0 && invoiceDraft.items.length > 0) {
-        const existingInvoice =
-          typeof tx.invoice?.findUnique === "function"
-            ? await tx.invoice.findUnique({ where: { workOrderId: workOrder.id } })
-            : null;
-
-        if (!existingInvoice && typeof tx.invoice?.create === "function") {
-          const invoiceNumber = workOrder.orderNumber?.startsWith("WO-")
-            ? `INV-${workOrder.orderNumber.slice(3)}`
-            : `INV-WO-${Date.now().toString().slice(-6)}`;
-          await tx.invoice.create({
-            data: {
-              invoiceNumber,
-              workOrderId: workOrder.id,
-              customerId: workOrder.customerId,
-              currency: "BDT",
-              subtotal: invoiceDraft.subtotal,
-              vatRate: invoiceDraft.vatRate,
-              vatAmount: invoiceDraft.vatAmount,
-              totalAmount: invoiceDraft.totalAmount,
-              status: InvoiceStatus.ISSUED,
-              issuedAt: now,
-              dueDate: new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000),
-              items: {
-                create: invoiceDraft.items.map((item) => ({
-                  description: item.description,
-                  quantity: item.quantity,
-                  unitPrice: item.unitPrice,
-                  lineTotal: item.lineTotal,
-                })),
-              },
-            },
-          });
-        } else if (
-          existingInvoice &&
-          existingInvoice.status === InvoiceStatus.DRAFT &&
-          typeof tx.invoice?.update === "function"
-        ) {
-          await tx.invoice.update({
-            where: { id: existingInvoice.id },
-            data: {
-              subtotal: invoiceDraft.subtotal,
-              vatRate: invoiceDraft.vatRate,
-              vatAmount: invoiceDraft.vatAmount,
-              totalAmount: invoiceDraft.totalAmount,
-              status: InvoiceStatus.ISSUED,
-              issuedAt: now,
-            },
-          });
-        }
-      }
 
       if (finalExtraPartsCost > 0) {
         const desc = finalExtraPartsDescription || "Extra parts";
