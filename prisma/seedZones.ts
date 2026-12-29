@@ -15,6 +15,8 @@ import { CANONICAL_TRADES, CanonicalTrade } from "../src/constants/trades";
 import { HYBRID_PLANS_BY_CODE } from "../src/constants/pricingCatalog";
 import { PRIMARY_DEMO_ZONES, PrimaryDemoZone } from "../src/constants/zones";
 
+export const DEMO_SHARED_PASSWORD = "password123";
+
 export interface DemoTradeConfig {
   code: string;
   trade: CanonicalTrade;
@@ -319,7 +321,7 @@ export async function seedDemoZoneRoster(
   options: SeedDemoZoneOptions = {}
 ): Promise<SeedDemoZoneResult> {
   const passwordHash =
-    options.passwordHash ?? (await bcrypt.hash("password123", 10));
+    options.passwordHash ?? (await bcrypt.hash(DEMO_SHARED_PASSWORD, 10));
 
   // Resolve existing Admin & Dispatcher without altering them (or create if missing)
   let adminId = options.adminId;
@@ -476,7 +478,12 @@ export async function seedDemoZoneRoster(
   for (const spec of DEMO_ZONE_ROSTER) {
     const techUser = await prisma.user.upsert({
       where: { email: spec.email },
-      update: { isActive: true },
+      update: {
+        name: spec.name,
+        password: passwordHash,
+        role: Role.TECHNICIAN,
+        isActive: true,
+      },
       create: {
         name: spec.name,
         email: spec.email,
