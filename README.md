@@ -60,15 +60,29 @@ npm run dev
 - **Health Check:** `GET http://localhost:5000/api/health` (verifies API uptime and PostgreSQL connectivity)
 - **Interactive API Docs (Swagger UI):** `http://localhost:5000/api/docs` (raw OpenAPI 3.0.3 JSON at `/api/docs.json`)
 
-### Seeded Demonstration Credentials
-All demo accounts use the standard password: `password123`
+### Demo Login Credentials
+All seeded accounts (core demo roles + all 42 Mirpur 1 & Mirpur 2 zone technicians) use the shared password: **`password123`**
 
 | Role | Email | Password | Access Scope |
 |---|---|---|---|
 | **Admin** | `admin@voltops.test` | `password123` | Enterprise user management, credential audit, system logs |
-| **Dispatcher** | `dispatcher@voltops.test` | `password123` | SLA board, technician matching engine, work order Kanban |
-| **Technician** | `technician@voltops.test` | `password123` | Mobile job queue, status stepper, skill passport |
+| **Dispatcher** | `dispatcher@voltops.test` | `password123` | SLA board, live zone availability, work order Kanban |
+| **Technician (Default Savar)** | `technician@voltops.test` | `password123` | Mobile job queue, status stepper, skill passport |
 | **Customer** | `customer@voltops.test` | `password123` | Breakdown requests, SLA arrival tracking, invoices |
+
+> **Full 42-Technician Directory (Mirpur 1 & Mirpur 2):** See [`TECHNICIAN_CREDENTIALS.md`](TECHNICIAN_CREDENTIALS.md) for every seeded technician's email, password, trade, and initial status.
+
+#### Quick Reference — Top Available Technicians per Zone (`password123`)
+
+| Zone | Trade | Technician Name | Email | Status |
+|---|---|---|---|---|
+| **Mirpur 1** | Electrical and power systems | Mahmudul Hasan | `tech.m1.elec.02@voltops.test` | `AVAILABLE` |
+| **Mirpur 1** | Electrical and power systems | Tanvir Ahmed | `tech.m1.elec.03@voltops.test` | `AVAILABLE` |
+| **Mirpur 1** | AC, HVAC, and cooling | Sajjad Hossain | `tech.m1.hvac.02@voltops.test` | `AVAILABLE` |
+| **Mirpur 1** | CCTV and security | Rashedul Haque | `tech.m1.cctv.02@voltops.test` | `AVAILABLE` |
+| **Mirpur 2** | Electrical and power systems | Nazmul Huda | `tech.m2.elec.02@voltops.test` | `AVAILABLE` |
+| **Mirpur 2** | AC, HVAC, and cooling | Towhidul Islam | `tech.m2.hvac.02@voltops.test` | `AVAILABLE` |
+| **Mirpur 2** | CCTV and security | Sumon Mia | `tech.m2.cctv.02@voltops.test` | `AVAILABLE` |
 
 ---
 
