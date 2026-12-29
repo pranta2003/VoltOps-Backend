@@ -594,12 +594,15 @@ model Invoice {
   vatRate       Decimal       @default(0.05) @db.Decimal(5, 4)
   vatAmount     Decimal       @db.Decimal(12, 2)
   totalAmount   Decimal       @db.Decimal(12, 2)
-  status        InvoiceStatus @default(DRAFT)
-  issuedAt      DateTime?
-  paidAt        DateTime?
-  dueDate       DateTime?
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  status         InvoiceStatus @default(DRAFT)
+  issuedAt       DateTime?
+  paidAt         DateTime?
+  dueDate        DateTime?
+  paymentMethod  String?       // "BKASH" | "NAGAD" | "ROCKET" | "SSLCOMMERZ"
+  transactionId  String?       // e.g. "TXN-BKASH-..."
+  payerReference String?       // optional wallet number / customer reference
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   items    InvoiceItem[]
   payments Payment[]
