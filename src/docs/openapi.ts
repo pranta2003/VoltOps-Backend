@@ -890,6 +890,41 @@ export const openApiSpec = {
         },
       },
     },
+    "/api/invoices/{id}/pay": {
+      post: {
+        tags: ["Billing & Payments"],
+        summary: "[CUSTOMER] Pay an unpaid work-order invoice via bKash, Nagad, Rocket, or SSLCommerz",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["paymentMethod"],
+                properties: {
+                  paymentMethod: {
+                    type: "string",
+                    enum: ["BKASH", "NAGAD", "ROCKET", "SSLCOMMERZ"],
+                    example: "BKASH",
+                  },
+                  payerReference: { type: "string", example: "01711000111" },
+                  transactionId: { type: "string", example: "TXN-BKASH-20261229" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Invoice marked PAID with transactionId and receipt summary" },
+          "403": { description: "Forbidden (invoice owned by another customer)" },
+          "409": { description: "Invoice is already paid" },
+        },
+      },
+    },
     "/api/payments/{id}/refund": {
       post: {
         tags: ["Billing & Payments"],
