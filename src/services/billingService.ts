@@ -4,6 +4,7 @@ import {
   InvoiceStatus,
   Prisma,
   Role,
+  SubscriptionStatus,
   WorkOrderStatus,
 } from "@prisma/client";
 import { prisma } from "../lib/prisma";
@@ -168,18 +169,38 @@ export interface WorkOrderInvoiceDraft {
 }
 
 /**
+ * Returns true if an InvoiceItem description represents a technician visit,
+ * labor, inspection, or flat-rate service fee (as opposed to extra parts/equipment).
+ */
+export function isLaborOrVisitLineItem(description?: string | null): boolean {
+  const lower = (description || "").toLowerCase();
+  return (
+    lower.includes("visit") ||
+    lower.includes("labor") ||
+    lower.includes("labour") ||
+    lower.includes("inspection") ||
+    lower.includes("flat-rate") ||
+    lower.includes("diagnostic") ||
+    lower.includes("service fee")
+  );
+}
+
+/**
  * Builds the deterministic itemized invoice draft for a completed WorkOrder:
- * - Pay-As-You-Go (PLAN_A): includes standard ৳350 Visit / Labor Fee.
+ * - Pay-As-You-Go (PLAN_A or no active prepaid AMC): includes standard ৳350 Technician Visit / Labor Fee.
  * - Active Monthly AMC (PLAN_B / PLAN_C / PLAN_D): Visit / Labor Fee is ৳0 (covered by plan).
  * - Extra Parts / Equipment: added as a separate line item whenever extraPartsCost > 0.
  */
 export function buildWorkOrderInvoiceDraft(workOrder: {
   orderNumber: string;
   planCodeSnapshot?: string | null;
+  hasActivePrepaidAmc?: boolean;
   extraPartsCost?: number | null;
   extraPartsDescription?: string | null;
 }): WorkOrderInvoiceDraft {
-  const isPayAsYouGo = workOrder.planCodeSnapshot === "PLAN_A";
+  const isPayAsYouGo =
+    workOrder.planCodeSnapshot === "PLAN_A" ||
+    (!workOrder.planCodeSnapshot && workOrder.hasActivePrepaidAmc === false);
   const laborFee = isPayAsYouGo ? INSPECTION_FEE_BDT : 0;
   const extraPartsCost =
     typeof workOrder.extraPartsCost === "number" &&
@@ -192,7 +213,7 @@ export function buildWorkOrderInvoiceDraft(workOrder: {
 
   if (laborFee > 0) {
     items.push({
-      description: `Visit / Labor Fee — ${workOrder.orderNumber} (Pay-As-You-Go)`,
+      description: `Technician Visit / Labor Fee (Pay-As-You-Go) — ${workOrder.orderNumber}`,
       quantity: 1,
       unitPrice: laborFee,
       lineTotal: laborFee,
@@ -250,16 +271,10 @@ export function computeInvoiceBreakdown(inv: {
 
   for (const item of inv.items ?? []) {
     const amt = Number(item.lineTotal) || 0;
-    const lower = (item.description || "").toLowerCase();
-    if (
-      lower.includes("extra parts") ||
-      lower.includes("equipment") ||
-      lower.includes("spare") ||
-      lower.includes("part")
-    ) {
-      extraPartsCost += amt;
-    } else {
+    if (isLaborOrVisitLineItem(item.description)) {
       laborFee += amt;
+    } else {
+      extraPartsCost += amt;
     }
   }
 
@@ -295,6 +310,7 @@ export async function ensureWorkOrderInvoice(
     orderNumber: string;
     customerId: string;
     planCodeSnapshot?: string | null;
+    hasActivePrepaidAmc?: boolean;
     extraPartsCost?: number | null;
     extraPartsDescription?: string | null;
   }
@@ -310,16 +326,45 @@ export async function ensureWorkOrderInvoice(
     where: { workOrderId: workOrder.id },
     include: { items: true },
   });
-  if (existing) {
-    return existing;
-  }
 
   const draft = buildWorkOrderInvoiceDraft(workOrder);
   if (draft.totalAmount <= 0 || draft.items.length === 0) {
-    return null;
+    return existing ?? null;
   }
 
   const now = new Date();
+
+  if (existing) {
+    if (
+      existing.status === InvoiceStatus.DRAFT &&
+      typeof client?.invoice?.update === "function"
+    ) {
+      if (typeof client?.invoiceItem?.deleteMany === "function") {
+        await client.invoiceItem.deleteMany({ where: { invoiceId: existing.id } });
+      }
+      return client.invoice.update({
+        where: { id: existing.id },
+        data: {
+          subtotal: draft.subtotal,
+          vatRate: draft.vatRate,
+          vatAmount: draft.vatAmount,
+          totalAmount: draft.totalAmount,
+          status: InvoiceStatus.ISSUED,
+          issuedAt: now,
+          items: {
+            create: draft.items.map((item) => ({
+              description: item.description,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              lineTotal: item.lineTotal,
+            })),
+          },
+        },
+      });
+    }
+    return existing;
+  }
+
   const invoiceNumber = buildInvoiceNumber(workOrder.orderNumber);
 
   try {
@@ -345,7 +390,6 @@ export async function ensureWorkOrderInvoice(
           })),
         },
       },
-      include: { items: true },
     });
   } catch (err: any) {
     // Handle concurrent creation race cleanly (unique workOrderId / invoiceNumber)
@@ -360,50 +404,159 @@ export async function ensureWorkOrderInvoice(
 }
 
 /**
+ * Reconciles existing UNPAID / ISSUED work-order invoices (such as legacy
+ * `INV-EP-*` parts-only invoices) for Pay-As-You-Go customers where the
+ * ৳350 Technician Visit / Labor Fee line item is missing.
+ * Idempotent: never alters PAID/VOID/REFUNDED invoices and never double-adds labor.
+ */
+export async function reconcilePaygWorkOrderInvoices(
+  client: any,
+  customerId: string
+): Promise<number> {
+  if (
+    typeof client?.invoice?.findMany !== "function" ||
+    typeof client?.invoice?.update !== "function"
+  ) {
+    return 0;
+  }
+
+  let customerIsPayg = false;
+  if (typeof client?.customerSubscription?.findFirst === "function") {
+    const activeSub = await client.customerSubscription.findFirst({
+      where: {
+        customerId,
+        status: SubscriptionStatus.ACTIVE,
+      },
+      include: { plan: { select: { code: true } } },
+      orderBy: { createdAt: "desc" },
+    });
+    customerIsPayg = !activeSub || activeSub.plan?.code === "PLAN_A";
+  }
+
+  const unpaidInvoices = await client.invoice.findMany({
+    where: {
+      customerId,
+      workOrderId: { not: null },
+      status: { in: [InvoiceStatus.ISSUED, InvoiceStatus.DRAFT] },
+    },
+    include: {
+      items: true,
+      workOrder: {
+        select: {
+          id: true,
+          orderNumber: true,
+          planCodeSnapshot: true,
+          extraPartsCost: true,
+          extraPartsDescription: true,
+        },
+      },
+    },
+  });
+
+  if (!Array.isArray(unpaidInvoices) || unpaidInvoices.length === 0) {
+    return 0;
+  }
+
+  let reconciledCount = 0;
+  for (const inv of unpaidInvoices) {
+    if (
+      inv.status !== InvoiceStatus.ISSUED &&
+      inv.status !== InvoiceStatus.DRAFT
+    ) {
+      continue;
+    }
+
+    const planCode = inv.workOrder?.planCodeSnapshot ?? null;
+    const isAmcPlan =
+      planCode === "PLAN_B" || planCode === "PLAN_C" || planCode === "PLAN_D";
+    const isPayg = planCode === "PLAN_A" || (!isAmcPlan && customerIsPayg);
+    if (!isPayg) {
+      continue;
+    }
+
+    const existingItems = Array.isArray(inv.items) ? inv.items : [];
+    const hasLaborItem = existingItems.some((item: any) =>
+      isLaborOrVisitLineItem(item?.description)
+    );
+    if (hasLaborItem) {
+      continue;
+    }
+
+    const laborFee = INSPECTION_FEE_BDT;
+    const orderLabel = inv.workOrder?.orderNumber || inv.invoiceNumber;
+    const currentSubtotal = Number(inv.subtotal) || 0;
+    const currentVatAmount = Number(inv.vatAmount) || 0;
+    const newSubtotal = Number((currentSubtotal + laborFee).toFixed(2));
+    const newTotalAmount = Number((newSubtotal + currentVatAmount).toFixed(2));
+
+    await client.invoice.update({
+      where: { id: inv.id },
+      data: {
+        subtotal: newSubtotal,
+        totalAmount: newTotalAmount,
+        items: {
+          create: [
+            {
+              description: `Technician Visit / Labor Fee (Pay-As-You-Go) — ${orderLabel}`,
+              quantity: 1,
+              unitPrice: laborFee,
+              lineTotal: laborFee,
+            },
+          ],
+        },
+      },
+    });
+    reconciledCount += 1;
+  }
+
+  return reconciledCount;
+}
+
+/**
  * Self-heals any already-completed work orders for a customer that have
- * Pay-As-You-Go billing or extraPartsCost > 0 but no Invoice row yet.
+ * Pay-As-You-Go billing or extraPartsCost > 0 but no Invoice row yet,
+ * and reconciles any existing unpaid parts-only Pay-As-You-Go invoices.
  */
 export async function backfillCustomerWorkOrderInvoices(
   client: any,
   customerId: string
 ): Promise<number> {
+  let healedCount = 0;
+
   if (
-    typeof client?.workOrder?.findMany !== "function" ||
-    typeof client?.invoice?.create !== "function"
+    typeof client?.workOrder?.findMany === "function" &&
+    typeof client?.invoice?.create === "function"
   ) {
-    return 0;
+    const uninvoicedCompleted = await client.workOrder.findMany({
+      where: {
+        customerId,
+        status: WorkOrderStatus.COMPLETED,
+        invoice: null,
+        OR: [
+          { planCodeSnapshot: "PLAN_A" },
+          { extraPartsCost: { gt: 0 } },
+        ],
+      },
+      select: {
+        id: true,
+        orderNumber: true,
+        customerId: true,
+        planCodeSnapshot: true,
+        extraPartsCost: true,
+        extraPartsDescription: true,
+      },
+    });
+
+    if (Array.isArray(uninvoicedCompleted)) {
+      for (const wo of uninvoicedCompleted) {
+        const created = await ensureWorkOrderInvoice(client, wo);
+        if (created) healedCount += 1;
+      }
+    }
   }
 
-  const uninvoicedCompleted = await client.workOrder.findMany({
-    where: {
-      customerId,
-      status: WorkOrderStatus.COMPLETED,
-      invoice: null,
-      OR: [
-        { planCodeSnapshot: "PLAN_A" },
-        { extraPartsCost: { gt: 0 } },
-      ],
-    },
-    select: {
-      id: true,
-      orderNumber: true,
-      customerId: true,
-      planCodeSnapshot: true,
-      extraPartsCost: true,
-      extraPartsDescription: true,
-    },
-  });
-
-  if (!Array.isArray(uninvoicedCompleted) || uninvoicedCompleted.length === 0) {
-    return 0;
-  }
-
-  let createdCount = 0;
-  for (const wo of uninvoicedCompleted) {
-    const created = await ensureWorkOrderInvoice(client, wo);
-    if (created) createdCount += 1;
-  }
-  return createdCount;
+  healedCount += await reconcilePaygWorkOrderInvoices(client, customerId);
+  return healedCount;
 }
 
 export async function generateInvoiceForWorkOrder(
