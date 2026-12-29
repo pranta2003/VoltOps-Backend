@@ -36,7 +36,7 @@ import {
   resolveZoneFromContext,
 } from "../src/constants/zones";
 import { deriveTechnicianAvailability } from "../src/services/availabilityService";
-import { DEMO_ZONE_ROSTER } from "../prisma/seedZones";
+import { DEMO_SHARED_PASSWORD, DEMO_ZONE_ROSTER } from "../prisma/seedZones";
 
 const app = createApp();
 
@@ -364,5 +364,14 @@ describe("Demo Zone Roster Integrity (prisma/seedZones.ts)", () => {
         ).toHaveLength(2);
       }
     }
+
+    expect(DEMO_SHARED_PASSWORD).toBe("password123");
+    const tanvir = DEMO_ZONE_ROSTER.find((t) => t.name === "Tanvir Ahmed");
+    expect(tanvir).toMatchObject({
+      zone: "Mirpur 1",
+      trade: "Electrical and power systems",
+      email: "tech.m1.elec.03@voltops.test",
+      initialStatus: TechnicianStatus.AVAILABLE,
+    });
   });
 });
