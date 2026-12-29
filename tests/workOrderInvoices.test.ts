@@ -9,6 +9,9 @@ const mockPrisma = vi.hoisted(() => {
     customerProfile: {
       findUnique: vi.fn(),
     },
+    customerSubscription: {
+      findFirst: vi.fn(),
+    },
     workOrder: {
       findUnique: vi.fn(),
       findMany: vi.fn(),
@@ -64,7 +67,10 @@ vi.mock("../src/lib/prisma", () => ({
 
 import { createApp } from "../src/app";
 import { signToken } from "../src/utils/jwt";
-import { buildWorkOrderInvoiceDraft } from "../src/services/billingService";
+import {
+  buildWorkOrderInvoiceDraft,
+  reconcilePaygWorkOrderInvoices,
+} from "../src/services/billingService";
 
 const app = createApp();
 
@@ -103,7 +109,7 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
       expect(draft.totalAmount).toBe(850);
       expect(draft.status).toBe("ISSUED");
       expect(draft.items).toHaveLength(2);
-      expect(draft.items[0].description).toContain("Visit / Labor Fee");
+      expect(draft.items[0].description).toContain("Technician Visit / Labor Fee");
       expect(draft.items[0].lineTotal).toBe(350);
       expect(draft.items[1].description).toContain("Extra Parts / Equipment");
       expect(draft.items[1].lineTotal).toBe(500);
@@ -194,7 +200,7 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
             items: {
               create: expect.arrayContaining([
                 expect.objectContaining({
-                  description: expect.stringContaining("Visit / Labor Fee"),
+                  description: expect.stringContaining("Technician Visit / Labor Fee"),
                   lineTotal: 350,
                 }),
                 expect.objectContaining({
@@ -212,6 +218,9 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
   describe("Self-Heal Backfill on GET /api/invoices", () => {
     it("automatically backfills missing invoice for already-completed work order and returns itemized breakdown", async () => {
       mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-1" });
+      mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+        plan: { code: "PLAN_A" },
+      });
       mockPrisma.workOrder.findMany.mockResolvedValue([
         {
           id: "wo-backfill-1",
@@ -251,55 +260,57 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
           },
         ],
       });
-      mockPrisma.invoice.findMany.mockResolvedValue([
-        {
-          id: "inv-backfilled",
-          invoiceNumber: "INV-512889-909",
-          workOrderId: "wo-backfill-1",
-          customerId: "cust-1",
-          currency: "BDT",
-          subtotal: new Prisma.Decimal("850.00"),
-          vatRate: new Prisma.Decimal("0.0000"),
-          vatAmount: new Prisma.Decimal("0.00"),
-          totalAmount: new Prisma.Decimal("850.00"),
-          status: "ISSUED",
-          issuedAt: new Date("2026-12-29T05:00:00.000Z"),
-          paidAt: null,
-          dueDate: new Date("2027-01-12T05:00:00.000Z"),
-          paymentMethod: null,
-          transactionId: null,
-          payerReference: null,
-          createdAt: new Date("2026-12-29T05:00:00.000Z"),
-          workOrder: {
-            id: "wo-backfill-1",
-            orderNumber: "WO-512889-909",
-            category: "Electrical and power systems",
-            extraPartsCost: 500,
-            extraPartsDescription: "Fuse & Relay Kit",
-            serviceRequest: {
-              trackingNumber: "SR-512889-909",
-              problemTitle: "Switchgear relay replacement",
+      mockPrisma.invoice.findMany
+        .mockResolvedValueOnce([]) // reconcilePaygWorkOrderInvoices unpaid check
+        .mockResolvedValueOnce([
+          {
+            id: "inv-backfilled",
+            invoiceNumber: "INV-512889-909",
+            workOrderId: "wo-backfill-1",
+            customerId: "cust-1",
+            currency: "BDT",
+            subtotal: new Prisma.Decimal("850.00"),
+            vatRate: new Prisma.Decimal("0.0000"),
+            vatAmount: new Prisma.Decimal("0.00"),
+            totalAmount: new Prisma.Decimal("850.00"),
+            status: "ISSUED",
+            issuedAt: new Date("2026-12-29T05:00:00.000Z"),
+            paidAt: null,
+            dueDate: new Date("2027-01-12T05:00:00.000Z"),
+            paymentMethod: null,
+            transactionId: null,
+            payerReference: null,
+            createdAt: new Date("2026-12-29T05:00:00.000Z"),
+            workOrder: {
+              id: "wo-backfill-1",
+              orderNumber: "WO-512889-909",
+              category: "Electrical and power systems",
+              extraPartsCost: 500,
+              extraPartsDescription: "Fuse & Relay Kit",
+              serviceRequest: {
+                trackingNumber: "SR-512889-909",
+                problemTitle: "Switchgear relay replacement",
+              },
             },
+            items: [
+              {
+                id: "item-1",
+                description: "Technician Visit / Labor Fee (Pay-As-You-Go) — WO-512889-909",
+                quantity: 1,
+                unitPrice: new Prisma.Decimal("350.00"),
+                lineTotal: new Prisma.Decimal("350.00"),
+              },
+              {
+                id: "item-2",
+                description: "Extra Parts / Equipment: Fuse & Relay Kit (WO-512889-909)",
+                quantity: 1,
+                unitPrice: new Prisma.Decimal("500.00"),
+                lineTotal: new Prisma.Decimal("500.00"),
+              },
+            ],
+            payments: [],
           },
-          items: [
-            {
-              id: "item-1",
-              description: "Visit / Labor Fee — WO-512889-909 (Pay-As-You-Go)",
-              quantity: 1,
-              unitPrice: new Prisma.Decimal("350.00"),
-              lineTotal: new Prisma.Decimal("350.00"),
-            },
-            {
-              id: "item-2",
-              description: "Extra Parts / Equipment: Fuse & Relay Kit (WO-512889-909)",
-              quantity: 1,
-              unitPrice: new Prisma.Decimal("500.00"),
-              lineTotal: new Prisma.Decimal("500.00"),
-            },
-          ],
-          payments: [],
-        },
-      ]);
+        ]);
       mockPrisma.invoice.count.mockResolvedValue(1);
 
       const res = await request(app)
@@ -439,6 +450,149 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
         .send({ paymentMethod: "NAGAD" });
 
       expect(res.status).toBe(403);
+      expect(mockPrisma.invoice.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Reconcile Existing Unpaid INV-EP-* Parts-Only Invoices", () => {
+    it("adds missing ৳350 Technician Visit / Labor Fee to unpaid INV-EP-141799 (৳500 -> ৳850) and is idempotent on repeat calls", async () => {
+      mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+        plan: { code: "PLAN_A" },
+      });
+
+      // 1st call: legacy parts-only INV-EP-141799 missing labor item
+      mockPrisma.invoice.findMany.mockResolvedValueOnce([
+        {
+          id: "inv-ep-141799",
+          invoiceNumber: "INV-EP-141799",
+          workOrderId: "wo-780807",
+          customerId: "cust-1",
+          subtotal: new Prisma.Decimal("500.00"),
+          vatAmount: new Prisma.Decimal("0.00"),
+          totalAmount: new Prisma.Decimal("500.00"),
+          status: "ISSUED",
+          workOrder: {
+            id: "wo-780807",
+            orderNumber: "WO-780807-561",
+            planCodeSnapshot: "PLAN_A",
+            extraPartsCost: 500,
+            extraPartsDescription: "MCB breaker",
+          },
+          items: [
+            {
+              id: "item-parts-only",
+              description: "MCB breaker (WO-780807-561)",
+              quantity: 1,
+              unitPrice: new Prisma.Decimal("500.00"),
+              lineTotal: new Prisma.Decimal("500.00"),
+            },
+          ],
+        },
+      ]);
+      mockPrisma.invoice.update.mockResolvedValueOnce({
+        id: "inv-ep-141799",
+        subtotal: 850,
+        totalAmount: 850,
+      });
+
+      const firstCount = await reconcilePaygWorkOrderInvoices(mockPrisma, "cust-1");
+      expect(firstCount).toBe(1);
+      expect(mockPrisma.invoice.update).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.invoice.update).toHaveBeenCalledWith({
+        where: { id: "inv-ep-141799" },
+        data: {
+          subtotal: 850,
+          totalAmount: 850,
+          items: {
+            create: [
+              {
+                description:
+                  "Technician Visit / Labor Fee (Pay-As-You-Go) — WO-780807-561",
+                quantity: 1,
+                unitPrice: 350,
+                lineTotal: 350,
+              },
+            ],
+          },
+        },
+      });
+
+      // 2nd call: invoice now has the Technician Visit / Labor Fee item -> idempotent no-op
+      mockPrisma.invoice.findMany.mockResolvedValueOnce([
+        {
+          id: "inv-ep-141799",
+          invoiceNumber: "INV-EP-141799",
+          workOrderId: "wo-780807",
+          customerId: "cust-1",
+          subtotal: new Prisma.Decimal("850.00"),
+          vatAmount: new Prisma.Decimal("0.00"),
+          totalAmount: new Prisma.Decimal("850.00"),
+          status: "ISSUED",
+          workOrder: {
+            id: "wo-780807",
+            orderNumber: "WO-780807-561",
+            planCodeSnapshot: "PLAN_A",
+            extraPartsCost: 500,
+            extraPartsDescription: "MCB breaker",
+          },
+          items: [
+            {
+              id: "item-parts-only",
+              description: "MCB breaker (WO-780807-561)",
+              quantity: 1,
+              unitPrice: new Prisma.Decimal("500.00"),
+              lineTotal: new Prisma.Decimal("500.00"),
+            },
+            {
+              id: "item-labor-added",
+              description:
+                "Technician Visit / Labor Fee (Pay-As-You-Go) — WO-780807-561",
+              quantity: 1,
+              unitPrice: new Prisma.Decimal("350.00"),
+              lineTotal: new Prisma.Decimal("350.00"),
+            },
+          ],
+        },
+      ]);
+
+      const secondCount = await reconcilePaygWorkOrderInvoices(mockPrisma, "cust-1");
+      expect(secondCount).toBe(0);
+      expect(mockPrisma.invoice.update).toHaveBeenCalledTimes(1);
+    });
+
+    it("never alters already PAID invoices", async () => {
+      mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+        plan: { code: "PLAN_A" },
+      });
+      mockPrisma.invoice.findMany.mockResolvedValueOnce([
+        {
+          id: "inv-ep-paid",
+          invoiceNumber: "INV-EP-999999",
+          workOrderId: "wo-paid",
+          customerId: "cust-1",
+          subtotal: new Prisma.Decimal("500.00"),
+          vatAmount: new Prisma.Decimal("0.00"),
+          totalAmount: new Prisma.Decimal("500.00"),
+          status: "PAID",
+          workOrder: {
+            id: "wo-paid",
+            orderNumber: "WO-999999",
+            planCodeSnapshot: "PLAN_A",
+          },
+          items: [
+            {
+              id: "item-1",
+              description: "Part (WO-999999)",
+              quantity: 1,
+              unitPrice: new Prisma.Decimal("500.00"),
+              lineTotal: new Prisma.Decimal("500.00"),
+            },
+          ],
+        },
+      ]);
+
+      const count = await reconcilePaygWorkOrderInvoices(mockPrisma, "cust-1");
+      expect(count).toBe(0);
       expect(mockPrisma.invoice.update).not.toHaveBeenCalled();
     });
   });
