@@ -7,6 +7,7 @@ import {
   initiateInvoicePayment,
   listInvoices,
   patchInvoiceItems,
+  payInvoice,
   processPaymentWebhook,
   refundInvoicePayment,
 } from "../controllers/billingController";
@@ -36,6 +37,18 @@ invoiceRoutes.patch(
   requireAuth,
   authorize("ADMIN", "DISPATCHER"),
   patchInvoiceItems
+);
+invoiceRoutes.post(
+  "/:id/pay",
+  requireAuth,
+  authorize("CUSTOMER"),
+  payInvoice
+);
+invoiceRoutes.patch(
+  "/:id/pay",
+  requireAuth,
+  authorize("CUSTOMER"),
+  payInvoice
 );
 
 export const paymentRoutes = Router();
