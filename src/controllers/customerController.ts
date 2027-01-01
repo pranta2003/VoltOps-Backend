@@ -11,9 +11,12 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { canonicalTradeSchema } from "../constants/trades";
 import {
+  BillingHttpError,
+  DIRECT_PAYMENT_METHODS,
   backfillCustomerWorkOrderInvoices,
+  computeCustomerOutstandingBalance,
   computeInvoiceBreakdown,
-  generateInvoiceTransactionId,
+  payWorkOrderInvoice,
 } from "../services/billingService";
 import {
   PLAN_BASE_PRICE_BY_CODE,
@@ -1235,9 +1238,11 @@ export async function getCustomerInvoices(
       };
     });
 
-    const outstandingBalance = formattedWorkOrderInvoices
-      .filter((inv) => !["PAID", "VOID", "CANCELLED"].includes(inv.status))
-      .reduce((sum, inv) => sum + inv.totalAmount, 0);
+    const outstandingBalance = await computeCustomerOutstandingBalance(
+      prisma,
+      customer.id,
+      formattedWorkOrderInvoices
+    );
 
     const invoices = [...subscriptionReceipts, ...formattedWorkOrderInvoices].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -1254,9 +1259,9 @@ export async function getCustomerInvoices(
 }
 
 const payInvoiceSchema = z.object({
-  paymentMethod: z.enum(["BKASH", "NAGAD", "ROCKET", "SSLCOMMERZ"]),
+  paymentMethod: z.enum(DIRECT_PAYMENT_METHODS),
   payerReference: z.string().trim().max(120).optional(),
-  transactionId: z.string().min(2).optional(),
+  transactionId: z.string().trim().min(2).max(120).optional(),
 });
 
 // ----------------------------------------------------------------------------
@@ -1276,82 +1281,20 @@ export async function payCustomerInvoice(
       });
     }
 
-    const { id } = req.params;
-    const userId = req.user!.userId;
-    const customer = await prisma.customerProfile.findUnique({
-      where: { userId },
-      select: { id: true, user: { select: { name: true, email: true } } },
+    const result = await payWorkOrderInvoice(prisma, {
+      invoiceId: req.params.id,
+      userId: req.user!.userId,
+      userEmail: req.user!.email,
+      paymentMethod: parsed.data.paymentMethod,
+      payerReference: parsed.data.payerReference,
+      transactionId: parsed.data.transactionId,
     });
 
-    if (!customer) {
-      return res.status(404).json({ error: "Customer profile not found." });
-    }
-
-    const invoice = await prisma.invoice.findUnique({ where: { id } });
-    if (!invoice) {
-      return res.status(404).json({ error: "Invoice not found." });
-    }
-
-    if (invoice.customerId !== customer.id) {
-      return res.status(403).json({
-        error: "You do not have permission to pay this invoice.",
-      });
-    }
-
-    if (invoice.status === "PAID") {
-      return res.status(409).json({
-        error: `Invoice ${invoice.invoiceNumber} is already paid.`,
-      });
-    }
-
-    const { paymentMethod, payerReference, transactionId } = parsed.data;
-    const txId = transactionId || generateInvoiceTransactionId(paymentMethod);
-    const paidAt = new Date();
-
-    const updated = await prisma.$transaction(async (tx) => {
-      const paid = await tx.invoice.update({
-        where: { id },
-        data: {
-          status: "PAID",
-          paidAt,
-          paymentMethod,
-          transactionId: txId,
-          payerReference: payerReference ?? null,
-        },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          actorId: userId,
-          actorName: customer.user?.name || customer.user?.email || "Customer",
-          actorRole: "CUSTOMER",
-          category: "BILLING",
-          action: "INVOICE_PAID",
-          targetEntity: invoice.invoiceNumber,
-          targetId: invoice.id,
-          severity: "INFO",
-          details: `Customer paid ৳${invoice.totalAmount} for Invoice ${invoice.invoiceNumber} via ${paymentMethod}${payerReference ? ` (Ref: ${payerReference})` : ""} (TX: ${txId})`,
-        },
-      });
-
-      return paid;
-    });
-
-    return res.json({
-      invoice: updated,
-      transactionId: txId,
-      receipt: {
-        invoiceId: updated.id,
-        invoiceNumber: updated.invoiceNumber,
-        amountPaid: Number(invoice.totalAmount),
-        currency: invoice.currency ?? "BDT",
-        paymentMethod,
-        payerReference: payerReference ?? null,
-        transactionId: txId,
-        paidAt: updated.paidAt ?? paidAt,
-      },
-    });
+    return res.status(200).json(result);
   } catch (err) {
+    if (err instanceof BillingHttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     next(err);
   }
 }
@@ -1427,7 +1370,12 @@ export async function handleInvoiceSslcommerzSuccess(
 
     const updated = await prisma.invoice.update({
       where: { id: invoiceId },
-      data: { status: "PAID", paidAt: new Date() },
+      data: {
+        status: "PAID",
+        paidAt: new Date(),
+        paymentMethod: "SSLCOMMERZ",
+        transactionId: tranId,
+      },
     });
 
     await prisma.auditLog.create({
