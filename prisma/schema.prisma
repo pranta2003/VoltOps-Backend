@@ -471,6 +471,7 @@ model WorkOrder {
   dispatcherSignedOff    Boolean                @default(false)
   dispatcherSignedOffAt  DateTime?
   dispatcherSignedOffBy  String?
+  laborFee               Float?
   extraPartsCost         Float                  @default(0)
   extraPartsDescription  String?
   dispatcherNote         String?
