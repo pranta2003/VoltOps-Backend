@@ -3,12 +3,12 @@ import { Request, Response, NextFunction } from "express";
 import {
   AuditCategory,
   AuditSeverity,
-  PrismaClient,
   Role,
   SubscriptionStatus,
   AssetStatus,
 } from "@prisma/client";
 import { z } from "zod";
+import { prisma } from "../lib/prisma";
 import { canonicalTradeSchema } from "../constants/trades";
 import {
   backfillCustomerWorkOrderInvoices,
@@ -24,8 +24,6 @@ import {
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 import { getCache, setCache, deleteCache } from "../lib/redis";
 import { notifyUsersByRole } from "../services/notificationService";
-
-const prisma = new PrismaClient();
 
 export async function getCustomerSubscription(
   req: Request,
