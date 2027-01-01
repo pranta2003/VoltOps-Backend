@@ -319,13 +319,7 @@ export async function patchInvoiceItems(
       }
     );
 
-    return res.json({
-      invoice: {
-        ...formatInvoicePayload(invoice),
-        refunds: invoice.refunds ?? [],
-        customer: invoice.customer,
-      },
-    });
+    return res.json({ invoice });
   } catch (err) {
     return handleBillingError(err, res, next);
   }
