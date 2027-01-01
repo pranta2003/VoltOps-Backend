@@ -11,6 +11,7 @@ const mockPrisma = vi.hoisted(() => {
     },
     customerSubscription: {
       findFirst: vi.fn(),
+      findMany: vi.fn(),
     },
     workOrder: {
       findUnique: vi.fn(),
@@ -32,7 +33,9 @@ const mockPrisma = vi.hoisted(() => {
     },
     invoice: {
       findUnique: vi.fn(),
+      findFirst: vi.fn(),
       findMany: vi.fn(),
+      aggregate: vi.fn(),
       count: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
@@ -70,6 +73,7 @@ import { signToken } from "../src/utils/jwt";
 import {
   buildWorkOrderInvoiceDraft,
   reconcilePaygWorkOrderInvoices,
+  resolveEffectiveBillingPlan,
 } from "../src/services/billingService";
 
 const app = createApp();
@@ -138,10 +142,42 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
       expect(amcWithParts.status).toBe("ISSUED");
       expect(amcWithParts.items).toHaveLength(1);
     });
+
+    it("normalizes legacy/alias planCodeSnapshot and supports dispatcher-confirmed laborFee for PLAN_A while forcing 0 for PLAN_B/C/D", () => {
+      expect(resolveEffectiveBillingPlan({ planCodeSnapshot: "pay-as-you-go" })).toBe("PLAN_A");
+      expect(resolveEffectiveBillingPlan({ planCodeSnapshot: "plan_a" })).toBe("PLAN_A");
+      expect(resolveEffectiveBillingPlan({ planCodeSnapshot: "", activeSubPlanCode: null })).toBe("PLAN_A");
+      expect(resolveEffectiveBillingPlan({ planCodeSnapshot: "", activeSubPlanCode: "PLAN_D" })).toBe("PLAN_D");
+
+      const customPayg = buildWorkOrderInvoiceDraft({
+        orderNumber: "WO-4001",
+        planCodeSnapshot: "pay-as-you-go",
+        laborFee: 600,
+        extraPartsCost: 500,
+        extraPartsDescription: "Seal kit",
+      });
+      expect(customPayg.laborFee).toBe(600);
+      expect(customPayg.extraPartsCost).toBe(500);
+      expect(customPayg.totalAmount).toBe(1100);
+
+      const enterpriseOverrideAttempt = buildWorkOrderInvoiceDraft({
+        orderNumber: "WO-4002",
+        planCodeSnapshot: "PLAN_D",
+        laborFee: 350,
+        extraPartsCost: 500,
+        extraPartsDescription: "Seal kit",
+      });
+      expect(enterpriseOverrideAttempt.laborFee).toBe(0);
+      expect(enterpriseOverrideAttempt.totalAmount).toBe(500);
+      expect(enterpriseOverrideAttempt.items).toHaveLength(1);
+    });
   });
 
   describe("Auto-Invoice Creation on signOffWorkOrder", () => {
     it("creates itemized ISSUED invoice (৳350 labor + ৳500 extra parts = ৳850) on PLAN_A sign-off", async () => {
+      mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+        plan: { code: "PLAN_A" },
+      });
       mockPrisma.workOrder.findUnique.mockResolvedValue({
         id: "wo-payg-1",
         orderNumber: "WO-512889-909",
@@ -163,18 +199,39 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
         planCodeSnapshot: "PLAN_A",
         status: "COMPLETED",
         dispatcherSignedOff: true,
+        laborFee: 350,
         extraPartsCost: 500,
         extraPartsDescription: "Replacement Capacitor",
       });
-      mockPrisma.invoice.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({
-        id: "inv-512889",
-        workOrderId: "wo-payg-1",
-      });
+      mockPrisma.invoice.findUnique.mockResolvedValueOnce(null);
+      mockPrisma.invoice.findFirst.mockResolvedValueOnce(null);
       mockPrisma.invoice.create.mockResolvedValue({
         id: "inv-512889",
         invoiceNumber: "INV-512889-909",
-        totalAmount: 850,
+        workOrderId: "wo-payg-1",
+        customerId: "cust-1",
+        currency: "BDT",
+        subtotal: new Prisma.Decimal("850.00"),
+        vatRate: new Prisma.Decimal("0.0000"),
+        vatAmount: new Prisma.Decimal("0.00"),
+        totalAmount: new Prisma.Decimal("850.00"),
         status: "ISSUED",
+        items: [
+          {
+            id: "i-1",
+            description: "Technician Visit / Labor Fee (Pay-As-You-Go) — WO-512889-909",
+            quantity: 1,
+            unitPrice: new Prisma.Decimal("350.00"),
+            lineTotal: new Prisma.Decimal("350.00"),
+          },
+          {
+            id: "i-2",
+            description: "Extra Parts / Equipment: Replacement Capacitor (WO-512889-909)",
+            quantity: 1,
+            unitPrice: new Prisma.Decimal("500.00"),
+            lineTotal: new Prisma.Decimal("500.00"),
+          },
+        ],
       });
       mockPrisma.auditLog.create.mockResolvedValue({ id: "aud-1" });
       mockPrisma.serviceRequest.update.mockResolvedValue({});
@@ -189,6 +246,12 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
         .send({ extraPartsCost: 500, extraPartsDescription: "Replacement Capacitor" });
 
       expect(res.status).toBe(200);
+      expect(res.body.invoice).toMatchObject({
+        invoiceNumber: "INV-512889-909",
+        totalAmount: 850,
+        status: "ISSUED",
+        breakdown: { laborFee: 350, extraPartsCost: 500, totalDue: 850 },
+      });
       expect(mockPrisma.invoice.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -212,6 +275,139 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
           }),
         })
       );
+    });
+
+    it.each(["PLAN_B", "PLAN_C", "PLAN_D"] as const)(
+      "bills Extra Parts only (৳500, laborFee ৳0) on %s sign-off even if laborFee is passed",
+      async (planCode) => {
+        mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+          plan: { code: planCode },
+        });
+        mockPrisma.workOrder.findUnique.mockResolvedValue({
+          id: `wo-${planCode}-parts`,
+          orderNumber: `WO-${planCode}-100`,
+          serviceRequestId: `sr-${planCode}-1`,
+          customerId: "cust-amc",
+          planCodeSnapshot: planCode,
+          assignedTechnicianId: "tech-1",
+          status: "WORK_COMPLETED_AWAITING_CONFIRMATION",
+          extraPartsCost: 0,
+          extraPartsDescription: null,
+          completionReport: { id: "cr-amc-1" },
+          assignedTechnician: { userId: "u-tech-1", status: "ON_JOB" },
+          customer: { userId: "user-cust-1", user: { name: "Office Care Co" } },
+        });
+        mockPrisma.workOrder.update.mockResolvedValue({
+          id: `wo-${planCode}-parts`,
+          orderNumber: `WO-${planCode}-100`,
+          customerId: "cust-amc",
+          planCodeSnapshot: planCode,
+          status: "COMPLETED",
+          dispatcherSignedOff: true,
+          laborFee: 0,
+          extraPartsCost: 500,
+          extraPartsDescription: "Seal kit",
+        });
+        mockPrisma.invoice.findUnique.mockResolvedValueOnce(null);
+        mockPrisma.invoice.findFirst.mockResolvedValueOnce(null);
+        mockPrisma.invoice.create.mockResolvedValue({
+          id: `inv-${planCode}-100`,
+          invoiceNumber: `INV-${planCode}-100`,
+          workOrderId: `wo-${planCode}-parts`,
+          customerId: "cust-amc",
+          currency: "BDT",
+          subtotal: new Prisma.Decimal("500.00"),
+          vatRate: new Prisma.Decimal("0.0000"),
+          vatAmount: new Prisma.Decimal("0.00"),
+          totalAmount: new Prisma.Decimal("500.00"),
+          status: "ISSUED",
+          items: [
+            {
+              id: "i-parts",
+              description: `Extra Parts / Equipment: Seal kit (WO-${planCode}-100)`,
+              quantity: 1,
+              unitPrice: new Prisma.Decimal("500.00"),
+              lineTotal: new Prisma.Decimal("500.00"),
+            },
+          ],
+        });
+        mockPrisma.auditLog.create.mockResolvedValue({ id: "aud-amc" });
+        mockPrisma.serviceRequest.update.mockResolvedValue({});
+        mockPrisma.workOrder.count.mockResolvedValue(0);
+        mockPrisma.leaveRequest.findFirst.mockResolvedValue(null);
+        mockPrisma.technicianProfile.update.mockResolvedValue({});
+        mockPrisma.notification.create.mockResolvedValue({});
+
+        const res = await request(app)
+          .post(`/api/work-orders/wo-${planCode}-parts/sign-off`)
+          .set("Authorization", `Bearer ${dispatcherToken}`)
+          .send({
+            laborFee: 350,
+            extraPartsCost: 500,
+            extraPartsDescription: "Seal kit",
+          });
+
+        expect(res.status).toBe(200);
+        expect(res.body.invoice).toMatchObject({
+          totalAmount: 500,
+          status: "ISSUED",
+          breakdown: { laborFee: 0, extraPartsCost: 500, totalDue: 500 },
+        });
+        expect(mockPrisma.invoice.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              subtotal: 500,
+              totalAmount: 500,
+              items: { create: expect.arrayContaining([expect.objectContaining({ lineTotal: 500 })]) },
+            }),
+          })
+        );
+      }
+    );
+
+    it("creates no unpaid invoice on PLAN_B sign-off when extraPartsCost === 0", async () => {
+      mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+        plan: { code: "PLAN_B" },
+      });
+      mockPrisma.workOrder.findUnique.mockResolvedValue({
+        id: "wo-planb-noparts",
+        orderNumber: "WO-PLANB-200",
+        serviceRequestId: "sr-planb-2",
+        customerId: "cust-amc",
+        planCodeSnapshot: "PLAN_B",
+        assignedTechnicianId: "tech-1",
+        status: "WORK_COMPLETED_AWAITING_CONFIRMATION",
+        extraPartsCost: 0,
+        extraPartsDescription: null,
+        completionReport: { id: "cr-amc-2" },
+        assignedTechnician: { userId: "u-tech-1", status: "ON_JOB" },
+        customer: { userId: "user-cust-1", user: { name: "Office Care Co" } },
+      });
+      mockPrisma.workOrder.update.mockResolvedValue({
+        id: "wo-planb-noparts",
+        orderNumber: "WO-PLANB-200",
+        customerId: "cust-amc",
+        planCodeSnapshot: "PLAN_B",
+        status: "COMPLETED",
+        dispatcherSignedOff: true,
+        laborFee: 0,
+        extraPartsCost: 0,
+      });
+      mockPrisma.invoice.findUnique.mockResolvedValueOnce(null);
+      mockPrisma.serviceRequest.update.mockResolvedValue({});
+      mockPrisma.workOrder.count.mockResolvedValue(0);
+      mockPrisma.leaveRequest.findFirst.mockResolvedValue(null);
+      mockPrisma.technicianProfile.update.mockResolvedValue({});
+      mockPrisma.notification.create.mockResolvedValue({});
+
+      const res = await request(app)
+        .post("/api/work-orders/wo-planb-noparts/sign-off")
+        .set("Authorization", `Bearer ${dispatcherToken}`)
+        .send({ extraPartsCost: 0 });
+
+      expect(res.status).toBe(200);
+      expect(res.body.invoice).toBeNull();
+      expect(mockPrisma.invoice.create).not.toHaveBeenCalled();
     });
   });
 
@@ -312,6 +508,9 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
           },
         ]);
       mockPrisma.invoice.count.mockResolvedValue(1);
+      mockPrisma.invoice.aggregate.mockResolvedValueOnce({
+        _sum: { totalAmount: new Prisma.Decimal("850.00") },
+      });
 
       const res = await request(app)
         .get("/api/invoices")
@@ -334,6 +533,117 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
           vatAmount: 0,
           totalDue: 850,
         },
+      });
+    });
+
+    it("self-heals legacy/missing planCodeSnapshot completed work order for Pay-As-You-Go customer on GET /api/customers/invoices", async () => {
+      mockPrisma.customerProfile.findUnique.mockResolvedValue({ id: "cust-ramin" });
+      mockPrisma.customerSubscription.findFirst.mockResolvedValue({
+        plan: { code: "PLAN_A" },
+      });
+      mockPrisma.workOrder.findMany
+        .mockResolvedValueOnce([
+          {
+            id: "wo-ramin-1",
+            orderNumber: "WO-771001-111",
+            customerId: "cust-ramin",
+            planCodeSnapshot: "pay-as-you-go",
+            laborFee: null,
+            extraPartsCost: 0,
+            extraPartsDescription: null,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: "wo-ramin-1",
+            orderNumber: "WO-771001-111",
+            extraPartsDescription: null,
+            serviceRequest: { trackingNumber: "SR-771001-111" },
+          },
+        ]);
+      mockPrisma.invoice.findUnique.mockResolvedValueOnce(null);
+      mockPrisma.invoice.findFirst.mockResolvedValueOnce(null);
+      mockPrisma.invoice.create.mockResolvedValueOnce({
+        id: "inv-ramin-1",
+        invoiceNumber: "INV-771001-111",
+        workOrderId: "wo-ramin-1",
+        customerId: "cust-ramin",
+        currency: "BDT",
+        subtotal: new Prisma.Decimal("350.00"),
+        vatRate: new Prisma.Decimal("0.0000"),
+        vatAmount: new Prisma.Decimal("0.00"),
+        totalAmount: new Prisma.Decimal("350.00"),
+        status: "ISSUED",
+        items: [
+          {
+            id: "item-ramin-1",
+            description: "Technician Visit / Labor Fee (Pay-As-You-Go) — WO-771001-111",
+            quantity: 1,
+            unitPrice: new Prisma.Decimal("350.00"),
+            lineTotal: new Prisma.Decimal("350.00"),
+          },
+        ],
+      });
+      mockPrisma.invoice.findMany
+        .mockResolvedValueOnce([]) // reconcilePaygWorkOrderInvoices
+        .mockResolvedValueOnce([
+          {
+            id: "inv-ramin-1",
+            invoiceNumber: "INV-771001-111",
+            workOrderId: "wo-ramin-1",
+            customerId: "cust-ramin",
+            currency: "BDT",
+            subtotal: new Prisma.Decimal("350.00"),
+            vatRate: new Prisma.Decimal("0.0000"),
+            vatAmount: new Prisma.Decimal("0.00"),
+            totalAmount: new Prisma.Decimal("350.00"),
+            status: "ISSUED",
+            issuedAt: new Date("2027-01-01T04:00:00.000Z"),
+            paidAt: null,
+            dueDate: null,
+            createdAt: new Date("2027-01-01T04:00:00.000Z"),
+            items: [
+              {
+                id: "item-ramin-1",
+                description: "Technician Visit / Labor Fee (Pay-As-You-Go) — WO-771001-111",
+                quantity: 1,
+                unitPrice: new Prisma.Decimal("350.00"),
+                lineTotal: new Prisma.Decimal("350.00"),
+              },
+            ],
+          },
+        ]);
+      mockPrisma.customerSubscription.findMany.mockResolvedValueOnce([
+        {
+          id: "sub-ramin",
+          status: "ACTIVE",
+          startDate: new Date("2027-01-01T00:00:00.000Z"),
+          createdAt: new Date("2027-01-01T00:00:00.000Z"),
+          plan: {
+            code: "PLAN_A",
+            name: "Pay-As-You-Go (On-Demand)",
+            monthlyPriceBdt: 0,
+            arrivalSlaMinutes: null,
+          },
+        },
+      ]);
+      mockPrisma.invoice.aggregate.mockResolvedValueOnce({
+        _sum: { totalAmount: new Prisma.Decimal("350.00") },
+      });
+
+      const res = await request(app)
+        .get("/api/customers/invoices")
+        .set("Authorization", `Bearer ${customerToken}`);
+
+      expect(res.status).toBe(200);
+      expect(mockPrisma.invoice.create).toHaveBeenCalledTimes(1);
+      expect(res.body.outstandingBalance).toBe(350);
+      expect(res.body.invoices).toHaveLength(1);
+      expect(res.body.invoices[0]).toMatchObject({
+        invoiceNumber: "INV-771001-111",
+        totalAmount: 350,
+        status: "ISSUED",
+        breakdown: { laborFee: 350, extraPartsCost: 0, totalDue: 350 },
       });
     });
   });
@@ -375,6 +685,9 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
           items: [],
         }));
         mockPrisma.auditLog.create.mockResolvedValue({ id: "aud-pay-1" });
+        mockPrisma.invoice.aggregate.mockResolvedValueOnce({
+          _sum: { totalAmount: new Prisma.Decimal("0.00") },
+        });
 
         const res = await request(app)
           .post("/api/invoices/inv-pay-1/pay")
@@ -382,6 +695,7 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
           .send({ paymentMethod: method, payerReference: "01711000111" });
 
         expect(res.status).toBe(200);
+        expect(res.body.outstandingBalance).toBe(0);
         expect(res.body.invoice.status).toBe("PAID");
         expect(res.body.invoice.paymentMethod).toBe(method);
         expect(res.body.invoice.payerReference).toBe("01711000111");
@@ -405,6 +719,92 @@ describe("Work-Order Auto-Invoicing, Self-Heal Backfill & Multi-Method Payment",
         );
       }
     );
+
+    it("pays via POST /api/customers/invoices/:id/pay, returns updated outstandingBalance, and blocks VOID/REFUNDED (400)", async () => {
+      mockPrisma.customerProfile.findUnique.mockResolvedValue({
+        id: "cust-1",
+        user: { name: "Karim Customer", email: "customer@voltops.test" },
+      });
+      mockPrisma.invoice.findUnique.mockResolvedValueOnce({
+        id: "inv-void",
+        invoiceNumber: "INV-VOID-1",
+        customerId: "cust-1",
+        totalAmount: new Prisma.Decimal("500.00"),
+        status: "VOID",
+        items: [],
+      });
+
+      const voidRes = await request(app)
+        .post("/api/customers/invoices/inv-void/pay")
+        .set("Authorization", `Bearer ${customerToken}`)
+        .send({ paymentMethod: "ROCKET" });
+
+      expect(voidRes.status).toBe(400);
+      expect(voidRes.body.error).toContain("VOID");
+
+      mockPrisma.invoice.findUnique.mockResolvedValueOnce({
+        id: "inv-pay-2",
+        invoiceNumber: "INV-512889-910",
+        customerId: "cust-1",
+        currency: "BDT",
+        subtotal: new Prisma.Decimal("500.00"),
+        vatRate: new Prisma.Decimal("0.0000"),
+        vatAmount: new Prisma.Decimal("0.00"),
+        totalAmount: new Prisma.Decimal("500.00"),
+        status: "ISSUED",
+        items: [
+          {
+            id: "i-p2",
+            description: "Extra Parts / Equipment: Seal kit (WO-512889-910)",
+            quantity: 1,
+            unitPrice: new Prisma.Decimal("500.00"),
+            lineTotal: new Prisma.Decimal("500.00"),
+          },
+        ],
+      });
+      mockPrisma.invoice.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: "inv-pay-2",
+        invoiceNumber: "INV-512889-910",
+        customerId: "cust-1",
+        currency: "BDT",
+        subtotal: new Prisma.Decimal("500.00"),
+        vatRate: new Prisma.Decimal("0.0000"),
+        vatAmount: new Prisma.Decimal("0.00"),
+        totalAmount: new Prisma.Decimal("500.00"),
+        status: data.status,
+        paidAt: data.paidAt,
+        paymentMethod: data.paymentMethod,
+        transactionId: data.transactionId,
+        payerReference: data.payerReference,
+        items: [
+          {
+            id: "i-p2",
+            description: "Extra Parts / Equipment: Seal kit (WO-512889-910)",
+            quantity: 1,
+            unitPrice: new Prisma.Decimal("500.00"),
+            lineTotal: new Prisma.Decimal("500.00"),
+          },
+        ],
+      }));
+      mockPrisma.auditLog.create.mockResolvedValueOnce({ id: "aud-pay-2" });
+      mockPrisma.invoice.aggregate.mockResolvedValueOnce({
+        _sum: { totalAmount: new Prisma.Decimal("350.00") },
+      });
+
+      const okRes = await request(app)
+        .post("/api/customers/invoices/inv-pay-2/pay")
+        .set("Authorization", `Bearer ${customerToken}`)
+        .send({ paymentMethod: "SSLCOMMERZ", payerReference: "01811000222" });
+
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.outstandingBalance).toBe(350);
+      expect(okRes.body.invoice.breakdown).toMatchObject({
+        laborFee: 0,
+        extraPartsCost: 500,
+        totalDue: 0,
+      });
+      expect(okRes.body.receipt.paymentMethod).toBe("SSLCOMMERZ");
+    });
 
     it("blocks double-pay with 409 Conflict when invoice is already PAID", async () => {
       mockPrisma.customerProfile.findUnique.mockResolvedValue({
