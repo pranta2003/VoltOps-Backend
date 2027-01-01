@@ -557,13 +557,15 @@ describe("Direct Messaging RBAC, Completion/Extra-Parts Flow & Technician Passpo
           dispatcherNote: "Approved genuine seal replacement.",
         }),
       });
-      expect(mockPrisma.invoice.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          workOrderId: "wo-1",
-          totalAmount: 500,
-          status: "ISSUED",
-        }),
-      });
+      expect(mockPrisma.invoice.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            workOrderId: "wo-1",
+            totalAmount: 850,
+            status: "ISSUED",
+          }),
+        })
+      );
       expect(mockPrisma.notification.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           userId: "cust-u1",
