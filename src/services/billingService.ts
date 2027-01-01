@@ -372,6 +372,223 @@ export function generateInvoiceTransactionId(paymentMethod: string): string {
   return `TXN-${method}-${stamp}-${rand}`;
 }
 
+export const DIRECT_PAYMENT_METHODS = [
+  "BKASH",
+  "NAGAD",
+  "ROCKET",
+  "SSLCOMMERZ",
+] as const;
+
+export type DirectPaymentMethod = (typeof DIRECT_PAYMENT_METHODS)[number];
+
+const SETTLED_INVOICE_STATUSES: InvoiceStatus[] = [
+  InvoiceStatus.PAID,
+  InvoiceStatus.VOID,
+  InvoiceStatus.REFUNDED,
+];
+
+export function formatInvoicePayload(inv: any) {
+  const items = Array.isArray(inv.items)
+    ? inv.items.map((item: any) => ({
+        id: item.id,
+        description: item.description,
+        quantity: item.quantity,
+        unitPrice: Number(item.unitPrice),
+        lineTotal: Number(item.lineTotal),
+      }))
+    : [];
+  const breakdown = computeInvoiceBreakdown({
+    subtotal: inv.subtotal,
+    vatAmount: inv.vatAmount,
+    totalAmount: inv.totalAmount,
+    status: inv.status,
+    items,
+  });
+
+  return {
+    id: inv.id,
+    invoiceNumber: inv.invoiceNumber,
+    workOrderId: inv.workOrderId ?? null,
+    workOrderCode: inv.workOrder?.orderNumber ?? null,
+    requestCode: inv.workOrder?.serviceRequest?.trackingNumber ?? null,
+    problemTitle: inv.workOrder?.serviceRequest?.problemTitle ?? null,
+    customerId: inv.customerId,
+    currency: inv.currency ?? BDT_CURRENCY,
+    subtotal: Number(inv.subtotal),
+    vatRate: Number(inv.vatRate),
+    vatAmount: Number(inv.vatAmount),
+    totalAmount: Number(inv.totalAmount),
+    status: inv.status,
+    issuedAt: inv.issuedAt ?? null,
+    paidAt: inv.paidAt ?? null,
+    dueDate: inv.dueDate ?? null,
+    paymentMethod: inv.paymentMethod ?? null,
+    transactionId: inv.transactionId ?? null,
+    payerReference: inv.payerReference ?? null,
+    createdAt: inv.createdAt,
+    items,
+    breakdown,
+    payments: inv.payments ?? [],
+  };
+}
+
+/**
+ * Computes total unpaid balance across ALL unpaid invoices for a customer
+ * (or globally when customerId is omitted for admin/dispatcher views),
+ * excluding PAID, VOID, and REFUNDED invoices.
+ */
+export async function computeCustomerOutstandingBalance(
+  client: any,
+  customerId?: string,
+  fallbackInvoices?: Array<{ status: string; totalAmount: number }>
+): Promise<number> {
+  if (typeof client?.invoice?.aggregate === "function") {
+    const agg = await client.invoice.aggregate({
+      where: {
+        ...(customerId ? { customerId } : {}),
+        status: { notIn: SETTLED_INVOICE_STATUSES },
+      },
+      _sum: { totalAmount: true },
+    });
+    const raw = agg?._sum?.totalAmount;
+    if (raw !== undefined && raw !== null) {
+      return Number(new Prisma.Decimal(raw).toFixed(2));
+    }
+    return 0;
+  }
+
+  if (Array.isArray(fallbackInvoices)) {
+    return Number(
+      fallbackInvoices
+        .filter((inv) => !SETTLED_INVOICE_STATUSES.includes(inv.status as InvoiceStatus))
+        .reduce((sum, inv) => sum + (Number(inv.totalAmount) || 0), 0)
+        .toFixed(2)
+    );
+  }
+
+  return 0;
+}
+
+/**
+ * Unified customer invoice payment handler supporting BKASH, NAGAD, ROCKET,
+ * and SSLCOMMERZ. Enforces ownership (403), blocks double-pay (409), blocks
+ * VOID/REFUNDED (400), updates Invoice + AuditLog atomically, recalculates
+ * customer outstandingBalance, and returns a clean receipt payload.
+ */
+export async function payWorkOrderInvoice(
+  client: any,
+  params: {
+    invoiceId: string;
+    userId: string;
+    userEmail?: string;
+    paymentMethod: DirectPaymentMethod;
+    payerReference?: string;
+    transactionId?: string;
+  }
+) {
+  const customer = await client.customerProfile.findUnique({
+    where: { userId: params.userId },
+    select: { id: true, user: { select: { name: true, email: true } } },
+  });
+
+  if (!customer) {
+    throw new BillingHttpError(404, "Customer profile not found.");
+  }
+
+  const invoice = await client.invoice.findUnique({
+    where: { id: params.invoiceId },
+    include: { items: true },
+  });
+
+  if (!invoice) {
+    throw new BillingHttpError(404, "Invoice not found.");
+  }
+
+  if (invoice.customerId !== customer.id) {
+    throw new BillingHttpError(
+      403,
+      "You do not have permission to pay another customer's invoice."
+    );
+  }
+
+  if (invoice.status === InvoiceStatus.PAID) {
+    throw new BillingHttpError(
+      409,
+      `Invoice ${invoice.invoiceNumber} is already paid.`
+    );
+  }
+
+  if (
+    invoice.status === InvoiceStatus.VOID ||
+    invoice.status === InvoiceStatus.REFUNDED
+  ) {
+    throw new BillingHttpError(
+      400,
+      `Invoice ${invoice.invoiceNumber} cannot be paid in ${invoice.status} status.`
+    );
+  }
+
+  const txId =
+    params.transactionId || generateInvoiceTransactionId(params.paymentMethod);
+  const paidAt = new Date();
+
+  const updated = await client.$transaction(async (tx: any) => {
+    const paid = await tx.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        status: InvoiceStatus.PAID,
+        paidAt,
+        paymentMethod: params.paymentMethod,
+        transactionId: txId,
+        payerReference: params.payerReference ?? null,
+      },
+      include: { items: true },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorId: params.userId,
+        actorName:
+          customer.user?.name ||
+          customer.user?.email ||
+          params.userEmail ||
+          "Customer",
+        actorRole: Role.CUSTOMER,
+        category: AuditCategory.BILLING,
+        action: "INVOICE_PAID",
+        targetEntity: invoice.invoiceNumber,
+        targetId: invoice.id,
+        severity: AuditSeverity.INFO,
+        details: `Customer paid ৳${Number(invoice.totalAmount).toFixed(2)} for Invoice ${invoice.invoiceNumber} via ${params.paymentMethod}${params.payerReference ? ` (Ref: ${params.payerReference})` : ""} (TX: ${txId})`,
+      },
+    });
+
+    return paid;
+  });
+
+  const formatted = formatInvoicePayload(updated);
+  const outstandingBalance = await computeCustomerOutstandingBalance(
+    client,
+    customer.id
+  );
+
+  return {
+    invoice: formatted,
+    transactionId: txId,
+    outstandingBalance,
+    receipt: {
+      invoiceId: formatted.id,
+      invoiceNumber: formatted.invoiceNumber,
+      amountPaid: formatted.totalAmount,
+      currency: formatted.currency,
+      paymentMethod: params.paymentMethod,
+      payerReference: params.payerReference ?? null,
+      transactionId: txId,
+      paidAt: formatted.paidAt ?? paidAt,
+    },
+  };
+}
+
 /**
  * Idempotently ensures an itemized Invoice exists for a completed WorkOrder
  * whenever it has a billable amount (Pay-As-You-Go visit fee or extra parts).
