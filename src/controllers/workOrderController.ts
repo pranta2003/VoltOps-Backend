@@ -21,7 +21,12 @@ import {
   InvalidWorkOrderTransitionError,
 } from "../services/workOrderStateMachine";
 import { onWorkOrderCompleted } from "../services/workOrderHooks";
-import { ensureWorkOrderInvoice } from "../services/billingService";
+import {
+  ensureWorkOrderInvoice,
+  formatInvoicePayload,
+  isPayAsYouGoPlan,
+} from "../services/billingService";
+import { INSPECTION_FEE_BDT } from "../constants/pricingCatalog";
 import { emitToRole, emitToUser } from "../lib/socket";
 import {
   createNotificationIfNotSelf,
@@ -937,6 +942,9 @@ export async function submitCompletionReport(
       });
     }
 
+    const hasPartsText =
+      typeof resolvedMaterials === "string" && resolvedMaterials.trim().length > 0;
+
     await notifyUsersByRole(prisma, {
       role: Role.DISPATCHER,
       actorId: userId,
@@ -948,7 +956,9 @@ export async function submitCompletionReport(
       message:
         extraPartsCost > 0
           ? `Technician submitted extra parts (৳${extraPartsCost}${extraPartsDescription ? ` — ${extraPartsDescription}` : ""}) for ${workOrder.orderNumber}.`
-          : `Technician submitted completion report for ${workOrder.orderNumber} awaiting dispatcher sign-off.`,
+          : hasPartsText
+            ? `Technician submitted completion report with parts used ("${String(resolvedMaterials).trim()}") for ${workOrder.orderNumber} — confirm extra parts cost at sign-off.`
+            : `Technician submitted completion report for ${workOrder.orderNumber} awaiting dispatcher sign-off.`,
       link: "/dispatcher",
     }).catch(() => {});
 
@@ -957,6 +967,21 @@ export async function submitCompletionReport(
     next(err);
   }
 }
+
+const optionalNonNegativeNumber = z.preprocess(
+  (val) => (val === "" || val === null || val === undefined ? undefined : val),
+  z.coerce.number().min(0, "Amount must be non-negative.").optional()
+);
+
+export const signOffWorkOrderSchema = z.object({
+  laborFee: optionalNonNegativeNumber,
+  extraPartsCost: optionalNonNegativeNumber,
+  extraPartsDescription: z.string().max(1000).nullable().optional(),
+  materialsUsed: z.unknown().optional(),
+  partsUsed: z.unknown().optional(),
+  dispatcherNote: z.string().max(2000).nullable().optional(),
+  approvalNote: z.string().max(2000).nullable().optional(),
+});
 
 export async function signOffWorkOrder(
   req: Request,
@@ -1001,6 +1026,42 @@ export async function signOffWorkOrder(
           "A technician completion report is required before dispatcher sign-off."
         );
       }
+
+      let activeSubPlanCode: string | null = null;
+      if (typeof tx.customerSubscription?.findFirst === "function") {
+        const activeSub = await tx.customerSubscription.findFirst({
+          where: {
+            customerId: workOrder.customerId,
+            status: SubscriptionStatus.ACTIVE,
+          },
+          include: { plan: { select: { code: true } } },
+          orderBy: { createdAt: "desc" },
+        });
+        activeSubPlanCode = activeSub?.plan?.code ?? null;
+      }
+
+      const isPayg = isPayAsYouGoPlan({
+        planCodeSnapshot: workOrder.planCodeSnapshot,
+        activeSubPlanCode,
+      });
+
+      const parsedLaborFee =
+        req.body?.laborFee !== undefined &&
+        req.body?.laborFee !== null &&
+        req.body?.laborFee !== ""
+          ? Number(req.body.laborFee)
+          : undefined;
+      const bodyLaborFee =
+        parsedLaborFee !== undefined && Number.isFinite(parsedLaborFee)
+          ? Math.max(0, parsedLaborFee)
+          : undefined;
+
+      const finalLaborFee = isPayg
+        ? (bodyLaborFee ??
+          (typeof workOrder.laborFee === "number" && Number.isFinite(workOrder.laborFee)
+            ? workOrder.laborFee
+            : INSPECTION_FEE_BDT))
+        : 0;
 
       const parsedExtraCost =
         req.body?.extraPartsCost !== undefined &&
@@ -1061,6 +1122,7 @@ export async function signOffWorkOrder(
           dispatcherSignedOffAt: now,
           dispatcherSignedOffBy: dispatcherId,
           status: WorkOrderStatus.COMPLETED,
+          laborFee: finalLaborFee,
           extraPartsCost: finalExtraPartsCost,
           extraPartsDescription: finalExtraPartsDescription,
           ...(finalDispatcherNote !== undefined
@@ -1070,11 +1132,13 @@ export async function signOffWorkOrder(
       });
 
       // Unified single invoice creation path for Pay-As-You-Go labor + approved extra parts
-      await ensureWorkOrderInvoice(tx, {
+      const invoice = await ensureWorkOrderInvoice(tx, {
         id: workOrder.id,
         orderNumber: workOrder.orderNumber,
         customerId: workOrder.customerId,
         planCodeSnapshot: workOrder.planCodeSnapshot,
+        activeSubPlanCode,
+        laborFee: finalLaborFee,
         extraPartsCost: finalExtraPartsCost,
         extraPartsDescription: finalExtraPartsDescription,
       });
@@ -1175,7 +1239,11 @@ export async function signOffWorkOrder(
         });
       }
 
-      return { workOrder: updated, customerUserId: workOrder.customer.userId };
+      return {
+        workOrder: updated,
+        invoice,
+        customerUserId: workOrder.customer.userId,
+      };
     });
 
     emitToUser(result.customerUserId, "work-order:completed", {
@@ -1198,7 +1266,10 @@ export async function signOffWorkOrder(
 
     await onWorkOrderCompleted(result.workOrder);
 
-    return res.json({ workOrder: result.workOrder });
+    return res.json({
+      workOrder: result.workOrder,
+      invoice: result.invoice ? formatInvoicePayload(result.invoice) : null,
+    });
   } catch (err) {
     if (err instanceof HttpError) {
       return res.status(err.status).json({ error: err.message });
