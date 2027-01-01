@@ -13,6 +13,7 @@ import {
   INSPECTION_FEE_BDT,
   PlanCode,
   getDefaultFlatRateItemForTrade,
+  resolvePlanTier,
 } from "../constants/pricingCatalog";
 
 export const BDT_CURRENCY = "BDT";
@@ -185,29 +186,98 @@ export function isLaborOrVisitLineItem(description?: string | null): boolean {
   );
 }
 
+const PREPAID_AMC_PLAN_CODES = new Set<PlanCode>(["PLAN_B", "PLAN_C", "PLAN_D"]);
+
+/**
+ * Resolves the canonical billing plan code (`PLAN_A`..`PLAN_D`) for a work order.
+ * Normalizes aliases/casing via `resolvePlanTier()`, falls back to the customer's
+ * active subscription plan code (or `hasActivePrepaidAmc` flag), and defaults to
+ * `PLAN_A` (Pay-As-You-Go) when no active paid subscription exists.
+ */
+export function resolveEffectiveBillingPlan(params: {
+  planCodeSnapshot?: string | null;
+  activeSubPlanCode?: string | null;
+  hasActivePrepaidAmc?: boolean;
+}): PlanCode {
+  if (params.planCodeSnapshot) {
+    const resolvedSnapshot = resolvePlanTier(params.planCodeSnapshot);
+    if (resolvedSnapshot) {
+      return resolvedSnapshot.code;
+    }
+  }
+
+  if (params.activeSubPlanCode) {
+    const resolvedActive = resolvePlanTier(params.activeSubPlanCode);
+    if (resolvedActive) {
+      return resolvedActive.code;
+    }
+  }
+
+  if (params.hasActivePrepaidAmc === true) {
+    return "PLAN_B";
+  }
+
+  return "PLAN_A";
+}
+
+export function isPayAsYouGoPlan(params: {
+  planCodeSnapshot?: string | null;
+  activeSubPlanCode?: string | null;
+  hasActivePrepaidAmc?: boolean;
+}): boolean {
+  return !PREPAID_AMC_PLAN_CODES.has(resolveEffectiveBillingPlan(params));
+}
+
 /**
  * Builds the deterministic itemized invoice draft for a completed WorkOrder:
- * - Pay-As-You-Go (PLAN_A or no active prepaid AMC): includes standard ৳350 Technician Visit / Labor Fee.
- * - Active Monthly AMC (PLAN_B / PLAN_C / PLAN_D): Visit / Labor Fee is ৳0 (covered by plan).
+ * - Pay-As-You-Go (PLAN_A or no active prepaid AMC): includes standard ৳350
+ *   (or dispatcher-confirmed `laborFee`) Technician Visit / Labor Fee.
+ * - Active Monthly AMC / Priority / Enterprise (PLAN_B / PLAN_C / PLAN_D):
+ *   Visit / Labor Fee is ৳0 (covered by plan).
  * - Extra Parts / Equipment: added as a separate line item whenever extraPartsCost > 0.
  */
 export function buildWorkOrderInvoiceDraft(workOrder: {
   orderNumber: string;
   planCodeSnapshot?: string | null;
+  activeSubPlanCode?: string | null;
   hasActivePrepaidAmc?: boolean;
+  laborFee?: number | null;
   extraPartsCost?: number | null;
   extraPartsDescription?: string | null;
 }): WorkOrderInvoiceDraft {
-  const isPayAsYouGo =
-    workOrder.planCodeSnapshot === "PLAN_A" ||
-    (!workOrder.planCodeSnapshot && workOrder.hasActivePrepaidAmc === false);
-  const laborFee = isPayAsYouGo ? INSPECTION_FEE_BDT : 0;
-  const extraPartsCost =
+  const isPayAsYouGo = isPayAsYouGoPlan({
+    planCodeSnapshot: workOrder.planCodeSnapshot,
+    activeSubPlanCode: workOrder.activeSubPlanCode,
+    hasActivePrepaidAmc: workOrder.hasActivePrepaidAmc,
+  });
+
+  const rawLaborFee =
+    isPayAsYouGo
+      ? typeof workOrder.laborFee === "number" &&
+        Number.isFinite(workOrder.laborFee) &&
+        workOrder.laborFee >= 0
+        ? workOrder.laborFee
+        : INSPECTION_FEE_BDT
+      : 0;
+
+  const laborFeeDecimal = new Prisma.Decimal(rawLaborFee).toDecimalPlaces(
+    2,
+    Prisma.Decimal.ROUND_HALF_UP
+  );
+  const laborFee = Number(laborFeeDecimal.toFixed(2));
+
+  const rawExtraParts =
     typeof workOrder.extraPartsCost === "number" &&
     Number.isFinite(workOrder.extraPartsCost) &&
     workOrder.extraPartsCost > 0
-      ? Number(workOrder.extraPartsCost)
+      ? workOrder.extraPartsCost
       : 0;
+
+  const extraPartsDecimal = new Prisma.Decimal(rawExtraParts).toDecimalPlaces(
+    2,
+    Prisma.Decimal.ROUND_HALF_UP
+  );
+  const extraPartsCost = Number(extraPartsDecimal.toFixed(2));
 
   const items: WorkOrderInvoiceDraft["items"] = [];
 
@@ -232,7 +302,10 @@ export function buildWorkOrderInvoiceDraft(workOrder: {
     });
   }
 
-  const subtotal = Number((laborFee + extraPartsCost).toFixed(2));
+  const subtotalDecimal = laborFeeDecimal
+    .add(extraPartsDecimal)
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const subtotal = Number(subtotalDecimal.toFixed(2));
   const totalAmount = subtotal;
   const status = totalAmount > 0 ? InvoiceStatus.ISSUED : InvoiceStatus.PAID;
 
