@@ -1,12 +1,12 @@
 import { Request, Response, NextFunction } from "express";
 import {
-  PrismaClient,
   Role,
   ServiceRequestPriority,
   ServiceRequestStatus,
   SubscriptionStatus,
 } from "@prisma/client";
 import { z } from "zod";
+import { prisma } from "../lib/prisma";
 import { canonicalTradeSchema } from "../constants/trades";
 import { normalizeZoneName, resolveZoneFromContext } from "../constants/zones";
 import { HYBRID_PLANS_BY_CODE } from "../constants/pricingCatalog";
@@ -17,8 +17,6 @@ import {
   resolveDispatcherMap,
   stripLaborSuffix,
 } from "../services/customerContactSanitizer";
-
-const prisma = new PrismaClient();
 
 const WORK_ORDER_SELECT = {
   id: true,

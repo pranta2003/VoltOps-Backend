@@ -1,7 +1,5 @@
 import { Request, Response, NextFunction } from "express";
 import {
-  AuditCategory,
-  AuditSeverity,
   InvoiceStatus,
   PaymentProvider,
   Role,
@@ -14,10 +12,12 @@ import {
 } from "../utils/pagination";
 import {
   BillingHttpError,
+  DIRECT_PAYMENT_METHODS,
   backfillCustomerWorkOrderInvoices,
-  computeInvoiceBreakdown,
+  computeCustomerOutstandingBalance,
+  formatInvoicePayload,
   generateInvoiceForWorkOrder,
-  generateInvoiceTransactionId,
+  payWorkOrderInvoice,
   updateDraftInvoiceItems,
 } from "../services/billingService";
 import {
@@ -67,55 +67,10 @@ const refundPaymentSchema = z.object({
 });
 
 const payInvoiceDirectSchema = z.object({
-  paymentMethod: z.enum(["BKASH", "NAGAD", "ROCKET", "SSLCOMMERZ"]),
+  paymentMethod: z.enum(DIRECT_PAYMENT_METHODS),
   payerReference: z.string().trim().max(120).optional(),
   transactionId: z.string().trim().min(2).max(120).optional(),
 });
-
-function formatInvoicePayload(inv: any) {
-  const items = Array.isArray(inv.items)
-    ? inv.items.map((item: any) => ({
-        id: item.id,
-        description: item.description,
-        quantity: item.quantity,
-        unitPrice: Number(item.unitPrice),
-        lineTotal: Number(item.lineTotal),
-      }))
-    : [];
-  const breakdown = computeInvoiceBreakdown({
-    subtotal: inv.subtotal,
-    vatAmount: inv.vatAmount,
-    totalAmount: inv.totalAmount,
-    status: inv.status,
-    items,
-  });
-
-  return {
-    id: inv.id,
-    invoiceNumber: inv.invoiceNumber,
-    workOrderId: inv.workOrderId ?? null,
-    workOrderCode: inv.workOrder?.orderNumber ?? null,
-    requestCode: inv.workOrder?.serviceRequest?.trackingNumber ?? null,
-    problemTitle: inv.workOrder?.serviceRequest?.problemTitle ?? null,
-    customerId: inv.customerId,
-    currency: inv.currency ?? "BDT",
-    subtotal: Number(inv.subtotal),
-    vatRate: Number(inv.vatRate),
-    vatAmount: Number(inv.vatAmount),
-    totalAmount: Number(inv.totalAmount),
-    status: inv.status,
-    issuedAt: inv.issuedAt ?? null,
-    paidAt: inv.paidAt ?? null,
-    dueDate: inv.dueDate ?? null,
-    paymentMethod: inv.paymentMethod ?? null,
-    transactionId: inv.transactionId ?? null,
-    payerReference: inv.payerReference ?? null,
-    createdAt: inv.createdAt,
-    items,
-    breakdown,
-    payments: inv.payments ?? [],
-  };
-}
 
 function handleBillingError(err: unknown, res: Response, next: NextFunction) {
   if (err instanceof BillingHttpError) {
@@ -156,6 +111,7 @@ export async function listInvoices(
       where.status = statusParam as InvoiceStatus;
     }
 
+    let scopedCustomerId: string | undefined;
     if (user.role === Role.CUSTOMER) {
       const customerProfile = await prisma.customerProfile.findUnique({
         where: { userId: user.userId },
@@ -164,6 +120,7 @@ export async function listInvoices(
         return res.status(404).json({ error: "Customer profile not found." });
       }
       where.customerId = customerProfile.id;
+      scopedCustomerId = customerProfile.id;
 
       // Self-heal any completed signed-off work orders missing an Invoice row
       await backfillCustomerWorkOrderInvoices(prisma, customerProfile.id);
@@ -199,11 +156,10 @@ export async function listInvoices(
     ]);
 
     const formatted = invoices.map((inv) => formatInvoicePayload(inv));
-    const outstandingBalance = Number(
+    const outstandingBalance = await computeCustomerOutstandingBalance(
+      prisma,
+      scopedCustomerId,
       formatted
-        .filter((inv) => !["PAID", "VOID", "REFUNDED"].includes(inv.status))
-        .reduce((sum, inv) => sum + inv.totalAmount, 0)
-        .toFixed(2)
     );
 
     return res.json({
@@ -235,95 +191,16 @@ export async function payInvoice(
     }
 
     const user = req.user!;
-    const { id } = req.params;
-    const customer = await prisma.customerProfile.findUnique({
-      where: { userId: user.userId },
-      select: { id: true, user: { select: { name: true, email: true } } },
+    const result = await payWorkOrderInvoice(prisma, {
+      invoiceId: req.params.id,
+      userId: user.userId,
+      userEmail: user.email,
+      paymentMethod: parsed.data.paymentMethod,
+      payerReference: parsed.data.payerReference,
+      transactionId: parsed.data.transactionId,
     });
 
-    if (!customer) {
-      return res.status(404).json({ error: "Customer profile not found." });
-    }
-
-    const invoice = await prisma.invoice.findUnique({
-      where: { id },
-      include: { items: true },
-    });
-
-    if (!invoice) {
-      return res.status(404).json({ error: "Invoice not found." });
-    }
-
-    if (invoice.customerId !== customer.id) {
-      return res.status(403).json({
-        error: "You do not have permission to pay another customer's invoice.",
-      });
-    }
-
-    if (invoice.status === InvoiceStatus.PAID) {
-      return res.status(409).json({
-        error: `Invoice ${invoice.invoiceNumber} is already paid.`,
-      });
-    }
-
-    if (
-      invoice.status === InvoiceStatus.VOID ||
-      invoice.status === InvoiceStatus.REFUNDED
-    ) {
-      return res.status(400).json({
-        error: `Invoice ${invoice.invoiceNumber} cannot be paid in ${invoice.status} status.`,
-      });
-    }
-
-    const { paymentMethod, payerReference, transactionId } = parsed.data;
-    const txId = transactionId || generateInvoiceTransactionId(paymentMethod);
-    const paidAt = new Date();
-
-    const updated = await prisma.$transaction(async (tx) => {
-      const paid = await tx.invoice.update({
-        where: { id: invoice.id },
-        data: {
-          status: InvoiceStatus.PAID,
-          paidAt,
-          paymentMethod,
-          transactionId: txId,
-          payerReference: payerReference ?? null,
-        },
-        include: { items: true },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          actorId: user.userId,
-          actorName: customer.user?.name || customer.user?.email || user.email || "Customer",
-          actorRole: Role.CUSTOMER,
-          category: AuditCategory.BILLING,
-          action: "INVOICE_PAID",
-          targetEntity: invoice.invoiceNumber,
-          targetId: invoice.id,
-          severity: AuditSeverity.INFO,
-          details: `Customer paid ৳${Number(invoice.totalAmount).toFixed(2)} for Invoice ${invoice.invoiceNumber} via ${paymentMethod}${payerReference ? ` (Ref: ${payerReference})` : ""} (TX: ${txId})`,
-        },
-      });
-
-      return paid;
-    });
-
-    const formatted = formatInvoicePayload(updated);
-    return res.status(200).json({
-      invoice: formatted,
-      transactionId: txId,
-      receipt: {
-        invoiceId: formatted.id,
-        invoiceNumber: formatted.invoiceNumber,
-        amountPaid: formatted.totalAmount,
-        currency: formatted.currency,
-        paymentMethod,
-        payerReference: payerReference ?? null,
-        transactionId: txId,
-        paidAt: formatted.paidAt ?? paidAt,
-      },
-    });
+    return res.status(200).json(result);
   } catch (err) {
     return handleBillingError(err, res, next);
   }
@@ -367,7 +244,13 @@ export async function getInvoiceById(
         .json({ error: "You are not allowed to view another customer's invoice." });
     }
 
-    return res.json({ invoice });
+    return res.json({
+      invoice: {
+        ...formatInvoicePayload(invoice),
+        refunds: invoice.refunds ?? [],
+        customer: invoice.customer,
+      },
+    });
   } catch (err) {
     return handleBillingError(err, res, next);
   }
