@@ -14,6 +14,7 @@ import {
   createWorkOrderSchema,
   listWorkOrders,
   signOffWorkOrder,
+  signOffWorkOrderSchema,
   submitCompletionReport,
   updateWorkOrderStatus,
   updateWorkOrderStatusSchema,
@@ -59,6 +60,7 @@ router.post(
   "/:id/sign-off",
   requireAuth,
   authorize("DISPATCHER", "ADMIN"),
+  validate({ body: signOffWorkOrderSchema }),
   signOffWorkOrder
 );
 
