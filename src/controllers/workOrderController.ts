@@ -3,7 +3,6 @@ import {
   AssignmentAction,
   InvoiceStatus,
   LeaveRequestStatus,
-  PrismaClient,
   Role,
   ServiceRequestPriority,
   ServiceRequestStatus,
@@ -13,6 +12,7 @@ import {
   WorkOrderStatus,
 } from "@prisma/client";
 import { z } from "zod";
+import { prisma } from "../lib/prisma";
 import { parsePagination, buildPaginatedResponse } from "../utils/pagination";
 import { deleteCache } from "../lib/redis";
 import { computeSlaDeadline, evaluateArrivalSla } from "../services/slaService";
@@ -32,8 +32,6 @@ import {
   resolveDispatcherMap,
   stripLaborSuffix,
 } from "../services/customerContactSanitizer";
-
-const prisma = new PrismaClient();
 
 async function hasActiveApprovedLeave(
   tx: { leaveRequest?: { findFirst?: (...args: any[]) => Promise<any> } },
